@@ -1,5 +1,6 @@
-use crate::rendering::integration::integrator::IntegrationError;
 use crate::rendering::error::RaytracerError;
+use crate::rendering::integration::dense_output::HermiteDenseOutput;
+use crate::rendering::integration::integrator::IntegrationError;
 use nalgebra::OVector;
 use nalgebra::allocator::Allocator;
 use nalgebra::{DefaultAllocator, Dim};
@@ -88,11 +89,12 @@ fn rkf45_step<D: Dim>(
     t: f64,
     h: f64,
     f: &dyn OdeFunction<D>,
-) -> (OVector<f64, D>, f64)
+) -> (OVector<f64, D>, f64, OVector<f64, D>)
 where
     DefaultAllocator: Allocator<D>,
 {
-    let k1 = h * f.apply(t + A1 * h, y);
+    let derivative_start = f.apply(t + A1 * h, y);
+    let k1 = h * &derivative_start;
     let k2 = h * f.apply(t + A2 * h, &(y + B_2_1 * k1.clone()));
     let k3 = h * f.apply(t + A3 * h, &(y + B_3_1 * k1.clone() + B_3_2 * k2.clone()));
     let k4 = h * f.apply(
@@ -121,7 +123,7 @@ where
         + CH_6 * k6.clone();
     let truncation_error =
         (CT_1 * k1 + CT_2 * k2 + CT_3 * k3 + CT_4 * k4 + CT_5 * k5 + CT_6 * k6).norm();
-    (y_new, truncation_error)
+    (y_new, truncation_error, derivative_start)
 }
 
 /// Advance the ODE by one adaptive RKF45 step.
@@ -129,7 +131,7 @@ where
 /// Returns `(y_new, h_taken, h_next)`:
 /// * `y_new`    — the state advanced by `h_taken`,
 /// * `h_taken`  — the step size actually used to produce `y_new` (use this to
-///   advance the affine parameter, i.e. `t += h_taken`),
+///   advance the integration parameter, i.e. `t += h_taken`),
 /// * `h_next`   — the suggested step size for the following call.
 ///
 /// Keeping `h_taken` and `h_next` separate matters: the controller's proposed
@@ -145,9 +147,47 @@ pub fn rkf45<D: Dim>(
 where
     DefaultAllocator: Allocator<D>,
 {
+    let (end, h_taken, h_next, _) = rkf45_accepted(y, t, h, epsilon, f)?;
+    Ok((end, h_taken, h_next))
+}
+
+/// Advance one accepted RKF45 step and retain a cubic Hermite interpolant.
+///
+/// Returns `(dense_output, h_next)`. The output's step size is the step actually
+/// accepted, including adaptive retries. Reuses the first RK derivative and
+/// evaluates the ODE once more at the accepted endpoint. Interior accuracy is
+/// cubic Hermite accuracy, not a certified RK error bound.
+pub fn rkf45_with_dense_output<D: Dim>(
+    y: &OVector<f64, D>,
+    t: f64,
+    h: f64,
+    epsilon: f64,
+    f: &dyn OdeFunction<D>,
+) -> Result<(HermiteDenseOutput<D>, f64), RaytracerError>
+where
+    DefaultAllocator: Allocator<D>,
+{
+    let (end, h_taken, h_next, derivative_start) = rkf45_accepted(y, t, h, epsilon, f)?;
+    let derivative_end = f.apply(t + h_taken, &end);
+    Ok((
+        HermiteDenseOutput::new(t, h_taken, y.clone(), end, derivative_start, derivative_end),
+        h_next,
+    ))
+}
+
+fn rkf45_accepted<D: Dim>(
+    y: &OVector<f64, D>,
+    t: f64,
+    h: f64,
+    epsilon: f64,
+    f: &dyn OdeFunction<D>,
+) -> Result<(OVector<f64, D>, f64, f64, OVector<f64, D>), RaytracerError>
+where
+    DefaultAllocator: Allocator<D>,
+{
     let mut h_cur = h.clamp(H_MIN, H_MAX);
     for _i in 0..MAX_RETRY_STEP {
-        let (y_new, truncation_error) = rkf45_step(y, t, h_cur, f);
+        let (y_new, truncation_error, derivative_start) = rkf45_step(y, t, h_cur, f);
 
         // Compute the proposed next step. Guard against truncation_error == 0
         // (which would otherwise make h_new = +inf) and clamp the proposal so
@@ -163,7 +203,7 @@ where
             // Halve the step size and retry — but if we have already hit the
             // minimum step, accept what we have rather than aborting the ray.
             if h_cur <= H_MIN {
-                return Ok((y_new, h_cur, h_cur));
+                return Ok((y_new, h_cur, h_cur, derivative_start));
             }
             h_cur = (h_proposed / 2.0).clamp(H_MIN, H_MAX);
         } else {
@@ -173,7 +213,7 @@ where
             } else {
                 h_proposed
             };
-            return Ok((y_new, h_cur, h_next));
+            return Ok((y_new, h_cur, h_next, derivative_start));
         }
     }
     Err(RaytracerError::IntegrationError(
@@ -183,9 +223,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::rendering::integration::runge_kutta::{OdeFunction, rkf45};
+    use crate::rendering::integration::runge_kutta::{OdeFunction, rkf45, rkf45_with_dense_output};
     use approx::assert_abs_diff_eq;
     use nalgebra::{Const, OVector, Vector2};
+    use std::cell::Cell;
 
     struct SimpleEquation {}
 
@@ -226,7 +267,7 @@ mod tests {
             h = h_next;
         }
         // `t` now advances by the step actually taken, so the state stays in
-        // sync with the affine parameter and we can assert against solution(t).
+        // sync with the integration parameter and we can assert against solution(t).
         assert_abs_diff_eq!(y, solution_simple_equation(t), epsilon = 1e-5);
 
         while t <= 50.0 {
@@ -236,5 +277,99 @@ mod tests {
             h = h_next;
         }
         assert_abs_diff_eq!(y, solution_simple_equation(t), epsilon = 1e-5);
+    }
+
+    struct Polynomial;
+
+    impl OdeFunction<Const<2>> for Polynomial {
+        fn apply(&self, t: f64, _: &Vector2<f64>) -> Vector2<f64> {
+            Vector2::new(3.0 * t * t, 2.0 * t)
+        }
+    }
+
+    #[test]
+    fn dense_output_reproduces_cubics_and_parameter_derivatives() {
+        // Non-autonomous RHS tests that endpoint derivatives use t + h_taken.
+        let t: f64 = 2.0;
+        let initial = Vector2::new(t.powi(3), t.powi(2));
+        let (output, _) = rkf45_with_dense_output(&initial, t, 0.4, 1e-10, &Polynomial).unwrap();
+        assert_eq!(output.start_time(), t);
+        assert_eq!(output.step_size(), 0.4);
+        for s in [0.0, 0.13, 0.5, 0.83, 1.0] {
+            let time = t + s * output.step_size();
+            assert_abs_diff_eq!(
+                output.evaluate(s).unwrap(),
+                Vector2::new(time.powi(3), time.powi(2)),
+                epsilon = 1e-12
+            );
+            assert_abs_diff_eq!(
+                output.derivative(s).unwrap(),
+                Vector2::new(3.0 * time * time, 2.0 * time),
+                epsilon = 1e-12
+            );
+        }
+        for s in [-0.01, 1.01, f64::NAN, f64::INFINITY] {
+            assert!(output.evaluate(s).is_none());
+            assert!(output.derivative(s).is_none());
+        }
+    }
+
+    struct Exponential {
+        calls: Cell<usize>,
+    }
+
+    impl OdeFunction<Const<2>> for Exponential {
+        fn apply(&self, _: f64, y: &Vector2<f64>) -> Vector2<f64> {
+            self.calls.set(self.calls.get() + 1);
+            *y
+        }
+    }
+
+    #[test]
+    fn dense_output_uses_the_accepted_step_and_one_extra_rhs_evaluation() {
+        let equation = Exponential {
+            calls: Cell::new(0),
+        };
+        let initial = Vector2::new(1.0, 2.0);
+        let (end, h_taken, h_next) = rkf45(&initial, 0.7, 1.0, 1e-12, &equation).unwrap();
+        let ordinary_calls = equation.calls.replace(0);
+        assert!(
+            h_taken < 1.0,
+            "the requested step must be rejected in this test"
+        );
+        let (output, dense_h_next) =
+            rkf45_with_dense_output(&initial, 0.7, 1.0, 1e-12, &equation).unwrap();
+        assert_eq!(output.step_size(), h_taken);
+        assert_eq!(dense_h_next, h_next);
+        assert_eq!(output.evaluate(0.0).unwrap(), initial);
+        assert_eq!(output.evaluate(1.0).unwrap(), end);
+        assert_eq!(output.derivative(0.0).unwrap(), initial);
+        assert_eq!(output.derivative(1.0).unwrap(), end);
+        assert_eq!(equation.calls.get(), ordinary_calls + 1);
+        output.evaluate(0.5).unwrap();
+        output.derivative(0.5).unwrap();
+        assert_eq!(
+            equation.calls.get(),
+            ordinary_calls + 1,
+            "sampling must not reevaluate the ODE"
+        );
+    }
+
+    #[test]
+    fn dense_output_midpoint_error_converges_at_fourth_order() {
+        let equation = Exponential {
+            calls: Cell::new(0),
+        };
+        let error = |h: f64| {
+            let (output, _) =
+                rkf45_with_dense_output(&Vector2::new(1.0, 1.0), 0.0, h, 1.0, &equation).unwrap();
+            assert_eq!(output.step_size(), h);
+            (output.evaluate(0.5).unwrap()[0] - (h / 2.0).exp()).abs()
+        };
+        let ratio = error(0.2) / error(0.1);
+        assert!(
+            ratio > 14.0 && ratio < 20.0,
+            "fourth-order error ratio: {ratio}"
+        );
     }
 }
