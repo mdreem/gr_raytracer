@@ -26,6 +26,7 @@ use crate::rendering::texture::{
     BlackBodyMapper, CheckerMapper, TextureData, TextureMapHandle, TextureMapperFactory,
 };
 use crate::scene_objects::objects::Objects;
+use crate::scene_objects::triangles::{Triangle, TriangleMesh};
 use crate::{configuration, scene_objects};
 use log::debug;
 use nalgebra::Vector3;
@@ -218,6 +219,14 @@ impl NamedChart for KerrChart {
     }
 }
 
+/// Triangles of the scene collected into one mesh.
+struct TriangleGroup<C: GeometryChart> {
+    home_chart: C,
+    texture: TextureConfig,
+    temperature: f64,
+    triangles: Vec<Triangle<C>>,
+}
+
 /// The home chart a triangle's configuration asks for, in `geometry`'s atlas.
 fn home_chart<G: Geometry>(
     geometry: &G,
@@ -346,6 +355,9 @@ where
     };
 
     let mut objects = Objects::new(geometry);
+    // Triangles sharing a home chart and a material form one mesh, so that each segment is
+    // transitioned into a home chart only once.
+    let mut triangle_groups: Vec<TriangleGroup<G::Chart>> = Vec::new();
     for object in config.objects {
         match object {
             configuration::ObjectsConfig::Sphere {
@@ -510,13 +522,9 @@ where
                     camera_position.chart,
                     &vertices,
                 )?;
-                let texture_mapper = get_texture_mapper(&mut texture_mapper_factory, texture)?;
-                let mut triangle = scene_objects::triangles::Triangle::new(
-                    vertices.map(|v| G::Chart::point_from_cartesian(chart, &v)),
-                    texture_mapper,
-                    temperature,
-                )
-                .map_err(RaytracerError::InvalidConfiguration)?;
+                let mut triangle =
+                    Triangle::new(vertices.map(|v| G::Chart::point_from_cartesian(chart, &v)))
+                        .map_err(RaytracerError::InvalidConfiguration)?;
                 if let Some(uvs) = uvs {
                     triangle = triangle.with_uvs(uvs.map(|(u, v)| [u, v]));
                 }
@@ -525,9 +533,33 @@ where
                     vertices.map(|v| v.get_spatial_vector_cartesian()),
                     triangle.home_chart()
                 );
-                objects.add_object(Box::new(triangle));
+                let group = triangle_groups.iter_mut().find(|group| {
+                    group.home_chart == chart
+                        && group.texture == texture
+                        && group.temperature == temperature
+                });
+                match group {
+                    Some(group) => group.triangles.push(triangle),
+                    None => triangle_groups.push(TriangleGroup {
+                        home_chart: chart,
+                        texture,
+                        temperature,
+                        triangles: vec![triangle],
+                    }),
+                }
             }
         }
+    }
+    for group in triangle_groups {
+        debug!(
+            "Adding a mesh of {} triangles in {:?}",
+            group.triangles.len(),
+            group.home_chart
+        );
+        let texture_mapper = get_texture_mapper(&mut texture_mapper_factory, group.texture)?;
+        let mesh = TriangleMesh::new(group.triangles, texture_mapper, group.temperature)
+            .map_err(RaytracerError::InvalidConfiguration)?;
+        objects.add_object(Box::new(mesh));
     }
 
     let mut scene = Scene::new(

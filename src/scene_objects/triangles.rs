@@ -152,6 +152,9 @@ pub(crate) struct TriangleHit {
 /// In charts with an azimuth, keep triangles away from the chart's poles: the atlas' best chart at
 /// the triangle has them near its equator. Coordinate-flat triangles in polar charts are patches
 /// of curved surfaces, so keep them small compared with r there.
+///
+/// Triangles are intersected in groups sharing a home chart and a material, see `TriangleMesh`.
+#[derive(Clone)]
 pub struct Triangle<C: GeometryChart> {
     /// Spatial coordinates in the home chart, the azimuth (if any) within pi of the first vertex.
     vertices: [Vector3<f64>; 3],
@@ -164,20 +167,13 @@ pub struct Triangle<C: GeometryChart> {
     bounds: Aabb,
     /// Texture coordinates of the vertices, interpolated barycentrically.
     uvs: [[f64; 2]; 3],
-    texture_mapper: TextureMapHandle,
-    /// The triangle is a static emitter of constant temperature, like `Sphere`.
-    temperature: f64,
 }
 
 impl<C: GeometryChart> Triangle<C> {
     /// All vertices must be given in the same chart, which becomes the triangle's home chart.
     /// Their time coordinates are ignored: the triangle is static in its home chart. The texture
     /// coordinates default to (0, 0), (1, 0) and (0, 1), so uv are the barycentric coordinates.
-    pub fn new(
-        [v1, v2, v3]: [Point<C>; 3],
-        texture_mapper: TextureMapHandle,
-        temperature: f64,
-    ) -> Result<Triangle<C>, String> {
+    pub fn new([v1, v2, v3]: [Point<C>; 3]) -> Result<Triangle<C>, String> {
         if v1.chart != v2.chart || v1.chart != v3.chart {
             return Err("triangle vertices must share one chart".to_string());
         }
@@ -214,8 +210,6 @@ impl<C: GeometryChart> Triangle<C> {
             centroid_azimuth,
             bounds: bounds.expanded(BOUNDS_TOLERANCE * scale),
             uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
-            texture_mapper,
-            temperature,
         })
     }
 
@@ -445,19 +439,98 @@ pub(crate) fn moller_trumbore(
     Some(LineHit { t, u, v })
 }
 
-impl<C: GeometryChart> Hittable<C> for Triangle<C> {
-    fn intersects(
+impl<C: GeometryChart> Triangle<C> {
+    /// The intersection a hit of this triangle reports: the point in the home chart.
+    fn intersection(&self, hit: &TriangleHit) -> Intersection<C> {
+        Intersection {
+            uv: self.uv_at(hit.u, hit.v),
+            intersection_point: Point::new_from_vector(hit.point, self.home_chart),
+            s: hit.s,
+        }
+    }
+
+    /// The intersection with a single triangle, as a mesh of it would report it.
+    #[cfg(test)]
+    pub(crate) fn intersects(
         &self,
         segment: &Segment<C>,
         _geometry: &dyn Geometry<Chart = C>,
     ) -> Option<Intersection<C>> {
         let hit = self.hit(&HomeCurve::new(segment, self.home_chart))?;
-        let point = Point::new_from_vector(hit.point, self.home_chart);
-        Some(Intersection {
-            uv: self.uv_at(hit.u, hit.v),
-            intersection_point: point,
-            s: hit.s,
+        Some(self.intersection(&hit))
+    }
+}
+
+/// Triangles sharing a home chart and a material (texture and temperature). Each segment is
+/// transitioned into the home chart once for all of them; the hit is the one with the smallest
+/// segment parameter, ties going to the triangle given first.
+pub struct TriangleMesh<C: GeometryChart> {
+    home_chart: C,
+    triangles: Vec<Triangle<C>>,
+    texture_mapper: TextureMapHandle,
+    /// The triangles are static emitters of constant temperature, like `Sphere`.
+    temperature: f64,
+}
+
+impl<C: GeometryChart> TriangleMesh<C> {
+    pub fn new(
+        triangles: Vec<Triangle<C>>,
+        texture_mapper: TextureMapHandle,
+        temperature: f64,
+    ) -> Result<TriangleMesh<C>, String> {
+        let home_chart = triangles
+            .first()
+            .ok_or("a triangle mesh needs at least one triangle")?
+            .home_chart;
+        if triangles.iter().any(|t| t.home_chart != home_chart) {
+            return Err("the triangles of a mesh must share their home chart".to_string());
+        }
+        Ok(TriangleMesh {
+            home_chart,
+            triangles,
+            texture_mapper,
+            temperature,
         })
+    }
+
+    /// The nearest hit of `curve` and the index of the triangle hit.
+    pub(crate) fn nearest_hit(&self, curve: &HomeCurve) -> Option<(usize, TriangleHit)> {
+        nearest(
+            self.triangles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, triangle)| Some((i, triangle.hit(curve)?))),
+        )
+    }
+
+    /// `nearest_hit` testing every triangle without culling: the reference.
+    #[cfg(test)]
+    pub(crate) fn nearest_hit_without_culling(
+        &self,
+        curve: &HomeCurve,
+    ) -> Option<(usize, TriangleHit)> {
+        nearest(
+            self.triangles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, triangle)| Some((i, triangle.hit_without_culling(curve)?))),
+        )
+    }
+}
+
+/// The hit with the smallest segment parameter, ties to the lowest index.
+fn nearest(hits: impl Iterator<Item = (usize, TriangleHit)>) -> Option<(usize, TriangleHit)> {
+    hits.min_by(|(i, a), (j, b)| a.s.total_cmp(&b.s).then(i.cmp(j)))
+}
+
+impl<C: GeometryChart> Hittable<C> for TriangleMesh<C> {
+    fn intersects(
+        &self,
+        segment: &Segment<C>,
+        _geometry: &dyn Geometry<Chart = C>,
+    ) -> Option<Intersection<C>> {
+        let (i, hit) = self.nearest_hit(&HomeCurve::new(segment, self.home_chart))?;
+        Some(self.triangles[i].intersection(&hit))
     }
 
     fn color_at_uv(
@@ -516,7 +589,11 @@ mod tests {
     }
 
     fn triangle_with_vertices<C: GeometryChart>(vertices: [Point<C>; 3]) -> Triangle<C> {
-        Triangle::new(vertices, checker(), 3000.0).unwrap()
+        Triangle::new(vertices).unwrap()
+    }
+
+    fn mesh<C: GeometryChart>(triangle: Triangle<C>) -> Box<TriangleMesh<C>> {
+        Box::new(TriangleMesh::new(vec![triangle], checker(), 3000.0).unwrap())
     }
 
     fn triangle() -> Triangle<CartesianChart> {
@@ -709,7 +786,7 @@ mod tests {
     #[test]
     fn degenerate_triangles_are_rejected() {
         let p = |x: f64| Point::new_cartesian(0.0, x, 2.0 * x, 1.0);
-        assert!(Triangle::new([p(0.0), p(1.0), p(3.0)], checker(), 0.0).is_err());
+        assert!(Triangle::new([p(0.0), p(1.0), p(3.0)]).is_err());
     }
 
     /// A triangle is a static emitter of constant temperature, exactly like a sphere.
@@ -727,7 +804,8 @@ mod tests {
         };
         let vertices = [(7.0, 1.1, 0.3), (7.5, 1.3, 0.4), (6.5, 1.2, 0.5)]
             .map(|(r, theta, phi)| Point::new_spherical(0.0, r, theta, phi));
-        let triangle = Triangle::new(vertices, checker(), 4200.0).unwrap();
+        let triangle =
+            TriangleMesh::new(vec![Triangle::new(vertices).unwrap()], checker(), 4200.0).unwrap();
         let sphere = Sphere::new(
             1.0,
             checker(),
@@ -789,11 +867,11 @@ mod tests {
         for triangle_first in [true, false] {
             let mut objects = Objects::new(&geometry);
             if triangle_first {
-                objects.add_object(Box::new(triangle()));
+                objects.add_object(mesh(triangle()));
                 objects.add_object(sphere());
             } else {
                 objects.add_object(sphere());
-                objects.add_object(Box::new(triangle()));
+                objects.add_object(mesh(triangle()));
             }
             let radiance = objects
                 .intersects(&start, &end, &frequency, &[])
@@ -806,8 +884,8 @@ mod tests {
     /// Culling must never change a result: randomized comparisons against the unculled test.
     mod culling {
         use super::*;
-        use crate::geometry::coordinates::conversion::CartesianConvertible;
         use crate::geometry::atlases::spherical::SphericalChart;
+        use crate::geometry::coordinates::conversion::CartesianConvertible;
         use crate::geometry::coordinates::spherical::RotatedSpherical;
         use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
 
@@ -914,7 +992,7 @@ mod tests {
                     Point::new(0.0, v[0], v[1], v[2], home_chart)
                 };
                 let vertices = [vertex(random), vertex(random), vertex(random)];
-                if let Ok(triangle) = Triangle::new(vertices, checker(), 0.0) {
+                if let Ok(triangle) = Triangle::new(vertices) {
                     return triangle;
                 }
             }
@@ -1020,6 +1098,57 @@ mod tests {
             assert!(hits > 5000 && culled > 20000);
         }
 
+        fn hit_bits(hit: Option<(usize, TriangleHit)>) -> Option<(usize, [u64; 7])> {
+            hit.map(|(i, hit)| (i, bits(Some(hit)).unwrap()))
+        }
+
+        /// A random mesh around `curve`: up to 40 triangles, most of them near the curve.
+        fn random_mesh<C: GeometryChart>(
+            random: &mut Random,
+            curve: &HomeCurve,
+            home: C,
+            size: &Vector3<f64>,
+        ) -> TriangleMesh<C> {
+            let count = 1 + (random.uniform(0.0, 40.0) as usize);
+            let triangles = (0..count)
+                .map(|_| random_triangle(random, curve, home, size))
+                .collect();
+            TriangleMesh::new(triangles, checker(), 0.0).unwrap()
+        }
+
+        /// The nearest hit of a mesh (index and hit) equals the nearest unculled hit of its
+        /// triangles, bit for bit.
+        #[test]
+        fn mesh_hits_equal_the_nearest_unculled_triangle_hit() {
+            let mut random = Random::new(2027);
+            let mut hits = 0;
+            for _ in 0..3000 {
+                let (culled, unculled) = match random_case(&mut random) {
+                    Case::Cartesian(segment) => {
+                        let home = CartesianChart::Cartesian;
+                        let curve = HomeCurve::new(&segment, home);
+                        let mesh = random_mesh(&mut random, &curve, home, &CARTESIAN_SIZE);
+                        (
+                            mesh.nearest_hit(&curve),
+                            mesh.nearest_hit_without_culling(&curve),
+                        )
+                    }
+                    Case::Spherical(segment, home) => {
+                        let curve = HomeCurve::new(&segment, home);
+                        let mesh = random_mesh(&mut random, &curve, home, &SPHERICAL_SIZE);
+                        (
+                            mesh.nearest_hit(&curve),
+                            mesh.nearest_hit_without_culling(&curve),
+                        )
+                    }
+                };
+                assert_eq!(hit_bits(culled), hit_bits(unculled));
+                hits += unculled.is_some() as usize;
+            }
+            println!("{hits} of 3000 meshes hit");
+            assert!(hits > 1000);
+        }
+
         /// Rays passing just outside an edge, within the barycentric tolerance, hit the triangle
         /// and must not be culled by its bounding box: the box has slack beyond that tolerance.
         #[test]
@@ -1101,7 +1230,7 @@ mod tests {
                             vertex(&mut random),
                             vertex(&mut random),
                         ];
-                        if let Ok(triangle) = Triangle::new(vertices, checker(), 0.0) {
+                        if let Ok(triangle) = Triangle::new(vertices) {
                             break triangle;
                         }
                     }
@@ -1145,13 +1274,21 @@ mod tests {
                         .map(|triangle| triangle.hit(&HomeCurve::new(segment, home))),
                 )
             });
+            let mesh = TriangleMesh::new(triangles.clone(), checker(), 0.0).unwrap();
+            let (grouped, grouped_hits) = time(&segments, |segment| {
+                mesh.nearest_hit(&HomeCurve::new(segment, home))
+                    .map(|(_, hit)| hit.s)
+            });
             assert_eq!(unculled_hits, culled_hits);
+            assert_eq!(unculled_hits, grouped_hits);
             println!(
-                "{} segments x {} triangles: unculled {unculled:.3} s, bounding boxes {culled:.3} s \
+                "{} segments x {} triangles, {unculled_hits} hits: unculled {unculled:.3} s, \
+                 bounding boxes {culled:.3} s ({:.1}x), one transition per mesh {grouped:.3} s \
                  ({:.1}x)",
                 segments.len(),
                 triangles.len(),
-                unculled / culled
+                unculled / culled,
+                unculled / grouped
             );
         }
     }
