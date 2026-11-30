@@ -1,12 +1,13 @@
-# The empty 3-torus: a cube of side 4 with opposite faces glued, and nothing in it but its
-# edges, drawn as thin rods (x red, y green, z blue, a dark band every unit). Shifted by half
-# a cube, the edges are the three axes through the origin, so three rods give every edge of
-# every copy of the cube. Space is flat and closed; every straight line of sight runs through
-# the copies, and the rods recede to vanishing points like an endless jungle gym. Each copy
-# is dimmed to 0.85 for every wall a ray crossed to reach it (wrap_fade), so the walls
-# crossed read as depth. Rays stop after 16 cube sides (64 units) and show black.
+# The structure of a 3-torus: the cube of side 4 with opposite faces glued by translation. The rods make the
+# cubic lattice, the flag shows every copy unturned.
 #
-#   uv run scripts/meshes/generate_three_torus_lattice.py
+# A rod runs from the centre of the fundamental domain to the centre of each face, one colour
+# per pair of opposite faces, with a dark band halfway and at the wall; through the walls they
+# join into the network connecting the copies of the domain. A short yellow flag points from
+# the centre in a direction no gluing preserves, so it shows how each copy is turned. Each copy
+# is dimmed to 0.85 for every wall a ray crossed to reach it (wrap_fade).
+#
+#   uv run scripts/meshes/generate_domain_lattice.py --space three-torus
 celestial_temperature = 0.0
 wrap_fade = 0.85
 
@@ -16,35 +17,44 @@ beaming_exponent = 0.0
 [geometry_type.FlatQuotient]
 kind = "ThreeTorus"
 size = 4.0
-centre = [0.0, 0.0, 0.0]
 max_distance = 64.0
 
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/three-torus-lattice/rod-x.obj"
+path = "resources/three-torus-lattice/rods-0.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/three-torus-lattice/rod-x.png"
+path = "resources/three-torus-lattice/rods-0.png"
 
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/three-torus-lattice/rod-y.obj"
+path = "resources/three-torus-lattice/rods-1.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/three-torus-lattice/rod-y.png"
+path = "resources/three-torus-lattice/rods-1.png"
 
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/three-torus-lattice/rod-z.obj"
+path = "resources/three-torus-lattice/rods-2.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/three-torus-lattice/rod-z.png"
+path = "resources/three-torus-lattice/rods-2.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/three-torus-lattice/flag.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/three-torus-lattice/flag.png"
