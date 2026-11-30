@@ -298,7 +298,8 @@ gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-a
 The self-portraits share one character, modelled in Blender by `scripts/meshes/blender/character.py`: a
 stylised figure 1.75 m and 7.3 heads tall in a striped short-sleeved shirt, trousers and shoes, with a closed
 head (brow, eye sockets and eyes, nose, cheeks, chin, ears) under an auburn hair cap whose strands spiral out
-of a crown whorl on the upper back. Its parts (body and clothes from skin-modifier skeletons, smoothed by
+of a crown whorl on the upper back, the eyes set deep enough that nothing of them shows past the head from
+behind. Its parts (body and clothes from skin-modifier skeletons, smoothed by
 subdivision) are written as one OBJ per material to `resources/character/`, in a frame whose origin is the
 camera point: on the face's midline at eye height, 1 cm in front of the nose tip, so that rays from the eye
 start outside every mesh. `scripts/meshes/generate_s3_self_portrait.py` draws the textures, sets the
@@ -310,20 +311,26 @@ uv run scripts/meshes/generate_s3_self_portrait.py --space s3   # also flat, poi
 ```
 
 `scene-definitions/character-sheet.toml` shows the character alone in Euclidean space, centred on the
-origin at mid-height, facing +z with up -y. Six views from 1.45 m:
+origin at mid-height, facing +z with up -y. Six views fill 85% of the frame's height (from above, where
+the head comes close, 85% of the height and 70% of the width, shoulders and arms), and two close-ups of
+the head, front and back, show the face and the hair at about 0.5 mm per pixel:
 
 ```sh
 # Front, back, its left, its right, three-quarter (front right), and from above (image up: its front).
-gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.0001,0,1.45 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-front.hdr
-gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.0001,0,-1.45 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-back.hdr
-gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=-1.45,0,0 --theta=0 --phi=0 --psi=1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-left.hdr
-gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=1.45,0,0 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-right.hdr
-gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.8317,0,1.1878 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-three-quarter.hdr
-gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0,-1.45,0.0001 --theta=0 --phi=0 --psi=-3.1416 --config-file scene-definitions/character-sheet.toml render --filename=character-top.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.0001,0,1.1725 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-front.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.0001,0,-1.1565 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-back.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=-1.1708,0,0 --theta=0 --phi=0 --psi=1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-left.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=1.1708,0,0 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-right.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.6823,0,0.9745 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-three-quarter.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0,-0.9366,0.0001 --theta=0 --phi=0 --psi=3.1416 --config-file scene-definitions/character-sheet.toml render --filename=character-top.hdr
+# The head, close up: face and back of the head.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.0002,-0.7468,0.1822 --theta=1.3315 --phi=-1.5718 --psi=1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-face.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.0002,-0.7468,-0.2423 --theta=1.2570 --phi=1.5718 --psi=1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-head-back.hdr
 ```
 
 In Euclidean space `--theta=0` looks at the origin from anywhere; `--psi` then rolls the view. The front and
-back cameras sit 0.1 mm off the z-axis, where the Euclidean camera's frame is undefined.
+back cameras sit 0.1 mm off the z-axis, where the Euclidean camera's frame is undefined; the close-ups
+look at the head's centre, 0.75 m above the origin.
 
 ### The back of your own head (3-sphere)
 

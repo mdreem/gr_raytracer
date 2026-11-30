@@ -46,7 +46,7 @@ HEAD_CENTRE = Vector((0.0, 0.0, 1.627))
 HEAD_AXES = Vector((0.076, 0.098, 0.118))
 EYE_HEIGHT = 1.633
 EYE_SPACING = 0.032  # from the midline
-EYE_RADIUS = 0.0125
+EYE_RADIUS = 0.0155
 NOSE_TIP = Vector((0.0, -0.118, 1.600))
 CAMERA_MARGIN = 0.01  # in front of the nose tip
 HAIR_REACH = math.radians(140)  # from the back of the head to the forehead hairline
@@ -158,10 +158,10 @@ def head_surface(direction):
     # Eye sockets.
     for side in (-1, 1):
         offset -= front * bump(
-            world, (side * EYE_SPACING, 0.0, EYE_HEIGHT), (0.019, 1.0, 0.013), 0.012
+            world, (side * EYE_SPACING, 0.0, EYE_HEIGHT), (0.025, 1.0, 0.014), 0.018
         )
     # Nose: a ridge from the brow down to the tip.
-    nose = bump(world, (0.0, 0.0, HEAD_CENTRE.z - 0.014), (0.011, 1.0, 0.03), 0.018)
+    nose = bump(world, (0.0, 0.0, HEAD_CENTRE.z - 0.014), (0.014, 1.0, 0.03), 0.018)
     nose += bump(world, (0.0, 0.0, NOSE_TIP.z), (0.014, 1.0, 0.012), 0.012)
     offset += front ** 4 * nose
     # Cheekbones and chin.
@@ -197,20 +197,61 @@ def ears():
     return parts
 
 
-def eyes():
+def eyes(head_object):
+    """The fronts of the eyeballs, set deep in their sockets: spherical caps around the eye's
+    axis, closed behind by a flat disk inside the skull. A ray that comes back to the camera
+    point from behind, as on the 3-sphere, must not meet an eye before the head: so each cap is
+    as wide as it can be (up to 50 degrees from the axis) while every point of it is hidden from
+    behind by the head, as seen from the camera point."""
+    from mathutils.bvhtree import BVHTree
+
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    tree = BVHTree.FromObject(head_object, depsgraph)
+    camera = camera_point()
+
+    def hidden_from_behind(point):
+        d = (point - camera).normalized()
+        start = point + 0.5 * d
+        hit = tree.ray_cast(start, -d, 0.5)
+        return hit[0] is not None and (hit[0] - start).length < 0.5 - 1e-5
+
+    def cap(centre, degrees):
+        bm = bmesh.new()
+        bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=24, radius=EYE_RADIUS)
+        cut = math.cos(math.radians(degrees)) * EYE_RADIUS
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if -v.co.y < cut - 1e-9], context="VERTS")
+        bmesh.ops.holes_fill(bm, edges=bm.edges, sides=0)
+        bmesh.ops.translate(bm, vec=centre, verts=bm.verts)
+        return bm
+
     parts = []
     for side in (-1, 1):
-        centre = Vector((side * EYE_SPACING, 0.0, EYE_HEIGHT))
-        # Sit the eye into its socket: its front just inside the face's surface there.
-        surface = head_surface(centre - HEAD_CENTRE + Vector((0.0, -1.0, 0.0)) * 0.5)
-        centre.y = surface.y + EYE_RADIUS * 0.8
-        parts.append(ellipsoid(f"eye{side}", centre, (EYE_RADIUS,) * 3, 32, 20))
+        # The shallowest seat at which a cap of at least 30 degrees is hidden from behind, and
+        # the widest such cap there.
+        found = None
+        for depth in (1.4, 1.6, 1.8, 2.0, 2.2, 2.4):
+            centre = Vector((side * EYE_SPACING, 0.0, EYE_HEIGHT))
+            surface = head_surface(centre - HEAD_CENTRE + Vector((0.0, -1.0, 0.0)) * 0.5)
+            centre.y = surface.y + EYE_RADIUS * depth
+            for degrees in range(50, 29, -2):
+                bm = cap(centre, degrees)
+                if all(hidden_from_behind(v.co) for v in bm.verts):
+                    found = (bm, centre, depth, degrees)
+                    break
+                bm.free()
+            if found:
+                break
+        bm, centre, depth, degrees = found
+        eye = bmesh_object(f"eye{side}", bm)
+        eye["centre"] = tuple(centre)
+        print(f"eye {side}: centre {depth} radii behind the socket, cap of {degrees} degrees")
+        parts.append(eye)
     return parts
 
 
 # How far from the back of the head the hair reaches (degrees) against gamma (degrees from up,
 # either side): to the forehead on top, behind and above the ears at the sides, to the nape.
-HAIRLINE = [(0, 138), (40, 128), (70, 108), (88, 80), (100, 64), (130, 58), (180, 62)]
+HAIRLINE = [(0, 138), (40, 128), (70, 108), (88, 84), (105, 72), (135, 64), (180, 61)]
 
 
 def hairline(gamma):
@@ -221,7 +262,9 @@ def hairline(gamma):
         if g <= g1:
             t = (g - g0) / (g1 - g0)
             t = t * t * (3 - 2 * t)
-            return math.radians(b0 + t * (b1 - b0))
+            # A slightly irregular line, not a drawn curve.
+            wobble = 1.2 * math.sin(7 * gamma) + 0.8 * math.sin(11 * gamma + 1.0)
+            return math.radians(b0 + t * (b1 - b0) + wobble)
     return math.radians(HAIRLINE[-1][1])
 
 
@@ -294,8 +337,12 @@ def shirt():
         mirror((0.13, 0.008, 1.435)),  # 8
         mirror(SHOULDER),  # 9
         mirror(tuple(SHOULDER[i] + 0.55 * (ELBOW[i] - SHOULDER[i]) for i in range(3))),  # 10
+        # 11, 12: just above the sleeves' ends, narrower, so that the ends read as cuffs.
+        tuple(SHOULDER[i] + 0.47 * (ELBOW[i] - SHOULDER[i]) for i in range(3)),
+        mirror(tuple(SHOULDER[i] + 0.47 * (ELBOW[i] - SHOULDER[i]) for i in range(3))),
     ]
-    edges = [(0, 1), (1, 2), (2, 3), (3, 4), (3, 5), (5, 6), (6, 7), (3, 8), (8, 9), (9, 10)]
+    edges = [(0, 1), (1, 2), (2, 3), (3, 4), (3, 5), (5, 6), (6, 11), (11, 7), (3, 8), (8, 9),
+             (9, 12), (12, 10)]
     radii = [
         (0.165, 0.105),
         (0.150, 0.100),
@@ -304,10 +351,12 @@ def shirt():
         (0.068, 0.064),
         (0.060, 0.060),
         (0.058, 0.058),
-        (0.054, 0.054),
+        (0.057, 0.057),
         (0.060, 0.060),
         (0.058, 0.058),
-        (0.054, 0.054),
+        (0.057, 0.057),
+        (0.052, 0.052),
+        (0.052, 0.052),
     ]
     return skin_object("shirt", joints, edges, radii)
 
@@ -337,25 +386,39 @@ def trousers():
     for side in (1, -1):
         point = (lambda p: p) if side == 1 else mirror
         base = len(joints)
-        joints += [point(p) for p in (HIP, KNEE, (ANKLE[0], ANKLE[1], ANKLE[2] + 0.03))]
+        # The hems reach down over the shoes' collars.
+        joints += [point(p) for p in (HIP, KNEE, (ANKLE[0], ANKLE[1], ANKLE[2] - 0.005))]
         edges += [(1, base), (base, base + 1), (base + 1, base + 2)]
-        radii += [0.08, 0.058, 0.049]
+        radii += [0.08, 0.058, 0.05]
     return skin_object("trousers", joints, edges, radii)
 
 
+# Shoes: heel and toe along y, the sole flat on the ground (z = 0).
+SHOE_HEEL = ANKLE[1] + 0.05
+SHOE_LENGTH = 0.27
+SHOE_HEIGHT = 0.11
+
+
+def shoe_point(v, x0):
+    """The shoe's surface for the unit-sphere point v: a rounded last, wider at the ball,
+    high at the heel collar and low at the toe, with a flat sole."""
+    t = (1.0 - v.y) / 2  # 0 at the heel, 1 at the toe
+    width = 0.041 + 0.008 * math.sin(math.pi * min(1.0, t * 1.2))
+    step = min(max((t - 0.3) / 0.5, 0.0), 1.0)
+    height = 0.05 + (SHOE_HEIGHT - 0.05) * (1 - step * step * (3 - 2 * step))
+    z = height * max(0.0, v.z + 0.8) / 1.8
+    return Vector((x0 + v.x * width, SHOE_HEEL - t * SHOE_LENGTH, z))
+
+
 def shoes():
-    joints, edges, radii = [], [], []
+    parts = []
     for side in (1, -1):
-        point = (lambda p: p) if side == 1 else mirror
-        base = len(joints)
-        joints += [
-            point((ANKLE[0], ANKLE[1] + 0.01, 0.075)),
-            point((ANKLE[0] + 0.005, ANKLE[1] - 0.06, 0.045)),
-            point((ANKLE[0] + 0.01, ANKLE[1] - 0.15, 0.035)),
-        ]
-        edges += [(base, base + 1), (base + 1, base + 2)]
-        radii += [(0.046, 0.06), (0.048, 0.04), (0.04, 0.03)]
-    return skin_object("shoes", joints, edges, radii, roots=(0, 3))
+        bm = bmesh.new()
+        bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=1.0)
+        for v in bm.verts:
+            v.co = shoe_point(v.co.normalized(), side * ANKLE[0])
+        parts.append(bmesh_object(f"shoe{side}", bm, levels=1))
+    return parts
 
 
 # ---------------------------------------------------------------------------- export
@@ -403,6 +466,15 @@ def hair_uv(p):
     gamma = math.atan2(d.x, -d.y)
     r = 0.5 * min(beta / HAIR_REACH, 1.0)
     return 0.5 - r * math.sin(gamma), 0.5 - r * math.cos(gamma)
+
+
+def shoe_uv(p):
+    """u along the shoe from the heel to the toe, v up from the sole to the collar."""
+    heel = to_renderer(Vector((0.0, SHOE_HEEL, 0.0)))[2]
+    ground = to_renderer(Vector((0.0, 0.0, 0.0)))[1]
+    u = (p[2] - heel) / SHOE_LENGTH
+    v = (ground - p[1]) / SHOE_HEIGHT
+    return min(max(u, 0.0), 1.0), min(max(v, 0.0), 1.0)
 
 
 def eye_uv(p, centre):
@@ -465,19 +537,16 @@ def main():
             shots = value
     clear_scene()
     parts = {
-        "skin": [head(), *ears(), neck(), arms()],
+        "skin": [head_object := head(), *ears(), neck(), arms()],
         "hair": [hair()],
-        "eyes": eyes(),
+        "eyes": eyes(head_object),
         "shirt": [shirt()],
         "trousers": [trousers()],
-        "shoes": [shoes()],
+        "shoes": shoes(),
     }
     os.makedirs(out, exist_ok=True)
     head_centre = to_renderer(HEAD_CENTRE)
-    eye_centres = [
-        to_renderer(sum((v.co for v in o.data.vertices), Vector()) / len(o.data.vertices))
-        for o in parts["eyes"]
-    ]
+    eye_centres = [to_renderer(Vector(o["centre"])) for o in parts["eyes"]]
     uv = {
         "skin": lambda p: cylindrical_uv(p, head_centre, (-0.12, 1.75)),
         "hair": hair_uv,
@@ -486,7 +555,7 @@ def main():
         "trousers": lambda p: cylindrical_uv(
             p, (0.1 if p[0] > 0 else -0.1, 0.0, head_centre[2]), (0.66, 1.58)
         ),
-        "shoes": lambda p: cylindrical_uv(p, (0.0, 0.0, head_centre[2]), (1.55, 1.65)),
+        "shoes": shoe_uv,
     }
     total = 0
     for material, objects in parts.items():

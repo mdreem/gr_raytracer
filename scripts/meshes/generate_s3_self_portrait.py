@@ -719,14 +719,56 @@ def planet_texture(path, width=1024):
     save(path, rgb)
 
 
-# The angle from the back of the head that the rim of the hair texture's map stands for, as
-# HAIR_REACH in character.py.
-HAIR_REACH = np.radians(140)
+# The character's texture layouts (see scripts/meshes/blender/character.py), in metres: what
+# a texel spans decides how fine the drawn detail may be. At 640 x 640 the character sheet's
+# full-length views show about 3.2 mm per pixel and the head close-ups about 0.45 mm; the
+# renderer samples textures bilinearly without mipmaps, so detail much finer than a pixel at the
+# distance it is seen from shows as noise and is kept faint.
+HAIR_REACH = np.radians(140)  # the rim of the hair map, from the back of the head
+SKIN_TOP, SKIN_SPAN = -0.12, 1.87  # skin v: metres below the camera point
+SHIRT_SPAN, SHIRT_ROUND = 0.54, 0.94  # shirt: height, girth
+TROUSERS_SPAN, TROUSERS_ROUND = 0.92, 0.32  # trousers: length, girth of a leg
+SHOE_LENGTH, SHOE_HEIGHT = 0.27, 0.11
+HEAD_CENTRE_BELOW_CAMERA = 0.006
+HEAD_AXES = np.array([0.076, 0.098, 0.118])
+# How far from the back of the head the hair reaches (degrees) against the angle from up, as
+# HAIRLINE in character.py.
+HAIRLINE = [(0, 138), (40, 128), (70, 108), (88, 84), (105, 72), (135, 64), (180, 61)]
 
 
-def hair_texture(path, size=1024):
+def smoothstep(edge0, edge1, x):
+    t = np.clip((x - edge0) / (edge1 - edge0), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def hairline(gamma):
+    """The hair's reach from the back of the head at gamma (radians from up), as character.py
+    draws it, wobble included."""
+    g = np.degrees(np.abs(np.arctan2(np.sin(gamma), np.cos(gamma))))
+    knots = np.array(HAIRLINE, dtype=float)
+    index = np.clip(np.searchsorted(knots[:, 0], g) - 1, 0, len(knots) - 2)
+    g0, b0 = knots[index, 0], knots[index, 1]
+    g1, b1 = knots[index + 1, 0], knots[index + 1, 1]
+    t = smoothstep(0, 1, (g - g0) / (g1 - g0))
+    wobble = 1.2 * np.sin(7 * gamma) + 0.8 * np.sin(11 * gamma + 1.0)
+    return np.radians(b0 + t * (b1 - b0) + wobble)
+
+
+def noise(shape, seed, falloff):
+    """fractal_noise centred on zero, unit standard deviation."""
+    field = fractal_noise(shape, seed, falloff)
+    return (field - field.mean()) / field.std()
+
+
+def hair_texture(path, size=2048):
     """The hair cap's azimuthal map, centred on the back of the head: radius 0.5 is HAIR_REACH
-    from the back; the polar angle beta from the back (-z), gamma from up (-y) towards +x."""
+    from the back; the polar angle beta from the back (-z), gamma from up (-y) towards +x.
+
+    Strands spiral out of a crown whorl on the upper back, at several scales: soft locks with
+    faint partings, many fine strands within them and fibres finer still, faint, since they are
+    finer than a pixel except close up or magnified on the 3-sphere. The colour darkens towards
+    the roots at the crown and lightens towards the tips at the hairline, and drifts between
+    copper and a deeper auburn; a sheen of bright strands runs across the upper back."""
     u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
     du, dv = 0.5 - u, 0.5 - v
     r = np.hypot(du, dv)
@@ -738,95 +780,186 @@ def hair_texture(path, size=1024):
     # Crown whorl on the upper back, slightly to the right.
     crown = normalise(np.array([0.12, -0.55, -0.83]))
     to_crown = np.arccos(np.clip(point @ crown, -1, 1))
-    # Strands spiral out of the crown: the phase is constant along log-spirals around it.
     side = normalise(np.cross(crown, [0.0, 0.0, -1.0]))
     other = np.cross(crown, side)
     around = np.arctan2(point @ other, point @ side)
-    phase = around + 0.9 * np.log(to_crown + 0.05)
+    # Strands follow log-spirals out of the crown; locks bend them a little.
+    shape = (size, size)
+    phase = around + 0.9 * np.log(to_crown + 0.05) + 0.03 * noise(shape, 21, 2.2)
+    # Locks: about 16 around the crown, softly shaded, with slightly darker partings.
+    lock_phase = 16 * phase + 0.8 * noise(shape, 22, 2.0)
+    locks = 0.6 * np.sin(lock_phase) + 0.4 * noise(shape, 23, 1.6)
+    partings = np.exp(-((np.sin(lock_phase / 2) / 0.3) ** 2))
+    # Strands: many fine parallel lines within the locks; fibres finer still and faint.
     rng = np.random.default_rng(3)
-    strands = np.zeros_like(phase)
-    # Broad strands: on the 3-sphere the head is seen hugely magnified.
-    for frequency, weight in ((13, 0.5), (29, 0.3), (61, 0.2)):
-        offset = rng.uniform(0, 2 * np.pi)
-        wobble = 4 * fractal_noise(phase.shape, frequency, falloff=1.5)
-        strands += weight * np.sin(frequency * phase + offset + wobble)
-    # Locks: slow variation of brightness across the strands.
-    locks = fractal_noise(phase.shape, 11, falloff=1.2)
-    shade = (0.7 + 0.28 * strands) * (0.7 + 0.6 * locks)
-    hair = np.array([140, 62, 30]) * shade[..., None]  # auburn
-    # Sheen: a soft band of highlight across the upper back of the head.
-    band = np.exp(-((point[..., 1] + 0.35) / 0.18) ** 2)[..., None]
-    save(path, hair * (1 + 0.35 * band) + 21 * band)
+    strands = np.zeros(shape)
+    for frequency, weight in ((90, 0.45), (141, 0.35), (213, 0.2)):
+        wobble = 1.2 * noise(shape, frequency, 1.8)
+        strands += weight * np.sin(frequency * phase + rng.uniform(0, 2 * np.pi) + wobble)
+    fibres = np.zeros(shape)
+    for frequency in (397, 631, 911):
+        wobble = 1.5 * noise(shape, frequency, 1.6)
+        fibres += np.sin(frequency * phase + rng.uniform(0, 2 * np.pi) + wobble) / 3
+    shade = (1 + 0.12 * strands + 0.05 * fibres + 0.1 * locks) * (1 - 0.15 * partings)
+    # Roots at the crown darker, tips at the hairline lighter.
+    reach = beta / np.maximum(hairline(gamma), 1e-6)
+    shade *= 0.8 + 0.18 * smoothstep(0.0, 0.6, to_crown) + 0.1 * smoothstep(0.6, 1.0, reach)
+    # Colour drifting between copper and a deeper auburn.
+    hue = smoothstep(-1.5, 1.5, noise(shape, 24, 2.4))[..., None]
+    base = np.array([168, 74, 34]) * (1 - hue) + np.array([126, 54, 28]) * hue
+    rgb = base * shade[..., None]
+    # Sheen across the upper back, in bright strands.
+    band = np.exp(-((point[..., 1] + 0.4) / 0.16) ** 2)
+    glints = np.clip(strands, 0, None) ** 3
+    sheen = (band * (0.35 + 0.65 * glints) * (1 - partings))[..., None]
+    save(path, rgb * (1 + 0.25 * sheen) + 30 * sheen)
 
 
-def skin_texture(path, size=1024):
-    """Skin in the character's cylindrical layout around the head's axis (u from the back, v
-    down from 0.12 m above the camera point, over 1.87 m): even, with brows and lips on the
-    face, which faces u = 0.5."""
+def skin_texture(path, size=2048):
+    """Skin in the character's cylindrical layout around the head's axis: u around it from the
+    back (the face at u = 0.5), v down over SKIN_SPAN from SKIN_TOP below the camera point. Head,
+    neck, arms and hands share it: an even tone with faint mottling and pores, warmer cheeks,
+    nose and ears, lips and brows, and a soft shadow along the hairline."""
     u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
-    noise = fractal_noise((size, size), seed=5, falloff=1.4)
-    rgb = np.array([224, 178, 148]) * (0.94 + 0.1 * noise[..., None])
-    height = v * 1.87 - 0.12  # metres below the camera point
-    def patch(cu, cv, wu, wv):
-        return np.exp(-(((u - cu) / wu) ** 2) - (((height - cv) / wv) ** 2))
-    # Cheeks, a little warmer.
+    shape = (size, size)
+    height = SKIN_TOP + v * SKIN_SPAN  # metres below the camera point
+    rgb = np.array([226, 180, 150]) * np.ones(shape)[..., None]
+    rgb *= (1 + 0.025 * noise(shape, 5, 1.6) + 0.012 * noise(shape, 6, 0.6))[..., None]
+    def patch(cu, ch, wu, wh):
+        return np.exp(-(((u - cu) / wu) ** 2) - (((height - ch) / wh) ** 2))[..., None]
+    def blend(weight, colour):
+        nonlocal rgb
+        rgb = rgb * (1 - weight) + np.array(colour) * weight
+    warm = (214, 140, 118)
     for side in (-1, 1):
-        rgb = rgb * (1 - 0.25 * patch(0.5 + side * 0.075, 0.035, 0.03, 0.02)[..., None]) + (
-            np.array([214, 140, 120]) * 0.25 * patch(0.5 + side * 0.075, 0.035, 0.03, 0.02)[..., None])
-    # Lips, 7 cm below the eyes.
-    lips = np.clip(1.5 - (((u - 0.5) / 0.03) ** 2 + ((height - 0.068) / 0.0055) ** 2), 0, 1)[..., None]
-    rgb = rgb * (1 - lips) + np.array([175, 92, 88]) * lips
-    # Brows, 2.4 cm above the eyes, arched.
+        blend(0.35 * patch(0.5 + side * 0.075, 0.035, 0.035, 0.022), warm)  # cheeks
+        blend(0.3 * patch(0.5 + side * 0.25, 0.016, 0.035, 0.03), warm)  # ears
+    blend(0.3 * patch(0.5, 0.03, 0.02, 0.018), warm)  # nose
+    # Lips, 7 cm below the eyes, the upper one a little darker.
+    lips = np.clip(1.5 - (((u - 0.5) / 0.03) ** 2 + ((height - 0.068) / 0.0055) ** 2), 0, 1)
+    lips = lips[..., None] * (0.85 + 0.15 * np.sign(height - 0.068)[..., None])
+    blend(lips, (172, 90, 86))
+    blend(0.5 * np.exp(-((height - 0.068) / 0.0009) ** 2)[..., None] * (np.abs(u - 0.5) < 0.028)[..., None],
+          (120, 60, 58))
+    # Brows, 2.4 cm above the eyes, arched, of fine hairs.
+    hairs = 0.75 + 0.25 * np.sin(2 * np.pi * u * 2048 / 3 + 3 * noise(shape, 7, 1.0))
     for side in (-1, 1):
         across = (u - 0.5 - side * 0.057) / 0.032
         arch = -0.025 - 0.004 * (1 - across**2)
-        brow = np.clip(1.2 - (across**2 + ((height - arch) / 0.0035) ** 2), 0, 1)[..., None]
-        rgb = rgb * (1 - brow) + np.array([105, 50, 28]) * brow
+        brow = np.clip(1.2 - (across**2 + ((height - arch) / 0.0035) ** 2), 0, 1)
+        blend((brow * hairs)[..., None], (100, 48, 28))
+    # The hairline's shadow: the point of the head at each texel, and its distance in angle
+    # from the hair's edge there.
+    up = -(height - HEAD_CENTRE_BELOW_CAMERA) / HEAD_AXES[2]
+    around = np.sqrt(np.clip(1 - up**2, 0, 1))
+    phi = 2 * np.pi * u
+    back, right = around * np.cos(phi), around * np.sin(phi)
+    beta = np.arccos(np.clip(back, -1, 1))
+    gamma = np.arctan2(right, up)
+    edge = beta - hairline(gamma)
+    shadow = np.exp(-((edge - 0.03) / 0.025) ** 2) * (np.abs(up) < 1)
+    blend(0.25 * shadow[..., None], (150, 100, 80))
     save(path, rgb)
 
 
-def eyes_texture(path, size=256):
-    """Eyes, v the angle from the eye's axis over pi: an iris and a pupil around v = 0."""
+def eyes_texture(path, size=512):
+    """Eyes, v the angle from the eye's axis over pi: a hazel iris (21 degrees round the axis)
+    with radial fibres and a darker rim, a pupil and a highlight; the white beyond it, faintly
+    warm towards the edge of the visible cap (32 degrees, see character.py)."""
     u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
     angle = v * 180.0
-    noise = fractal_noise((size, size), seed=9, falloff=1.2)
-    white = np.array([238, 234, 228]) * np.ones_like(noise)[..., None]
-    iris = np.array([92, 120, 70]) * (0.75 + 0.5 * noise[..., None])  # hazel green
-    rgb = np.where((angle < 38)[..., None], iris, white)
-    rgb = np.where((angle < 17)[..., None], np.array([18, 14, 12]), rgb)
-    rgb = np.where((angle < 4)[..., None], np.array([200, 200, 200]), rgb)  # highlight
+    fibres = noise((size, size), 9, 1.0) * 0.5 + np.sin(2 * np.pi * u * 48 + 2 * noise((size, size), 10, 1.5)) * 0.5
+    white = np.array([238, 232, 224]) - (np.array([0, 18, 22]) * smoothstep(24, 34, angle)[..., None])
+    iris = np.array([96, 118, 66]) * (0.8 + 0.15 * fibres)[..., None]
+    iris = iris * (1 - 0.45 * smoothstep(17, 21, angle))[..., None]  # limbal ring
+    iris = iris * (1 + 0.25 * np.exp(-((angle - 12) / 2.5) ** 2))[..., None]  # lighter collarette
+    rgb = np.where((angle < 21)[..., None], iris, white)
+    rgb = np.where((angle < 8.5)[..., None], np.array([16, 12, 10]), rgb)
+    highlight = np.exp(-(((angle - 6) / 2) ** 2) - ((((u - 0.375 + 0.5) % 1 - 0.5) / 0.06) ** 2))
+    save(path, rgb * (1 - highlight[..., None]) + 235 * highlight[..., None])
+
+
+def shirt_texture(path, size=1024):
+    """A striped knit shirt in the body's cylindrical layout (u around the body from the back,
+    v down over SHIRT_SPAN): red and cream horizontal stripes, a fine rib knit (wales 6 mm apart,
+    courses 5 mm), slight shading, side seams with stitching, a ribbed collar band and a folded
+    hem."""
+    u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
+    shape = (size, size)
+    x, y = u * SHIRT_ROUND, v * SHIRT_SPAN  # metres
+    stripe = (np.floor(v * 14 + 0.02 * np.sin(2 * np.pi * u * 3)) % 2)[..., None]
+    rgb = np.array([194, 40, 42]) * (1 - stripe) + np.array([236, 226, 204]) * stripe
+    knit = 0.5 + 0.5 * np.cos(2 * np.pi * x / 0.006) * (0.7 + 0.3 * np.cos(2 * np.pi * y / 0.005))
+    rgb *= (0.95 + 0.07 * knit + 0.03 * noise(shape, 31, 2.0))[..., None]
+    # Side seams, with stitches every 4 mm beside them.
+    for seam in (0.25, 0.75):
+        d = np.abs(u - seam) * SHIRT_ROUND
+        rgb *= (1 - 0.3 * np.exp(-((d / 0.0012) ** 2)))[..., None]
+        stitch = np.exp(-(((d - 0.004) / 0.0008) ** 2)) * (np.sin(2 * np.pi * y / 0.004) > 0)
+        rgb *= (1 - 0.15 * stitch)[..., None]
+    # Collar band (2 cm, ribbed) and the folded hem (2.5 cm) with its stitching.
+    collar = y < 0.02
+    rib = 0.5 + 0.5 * np.cos(2 * np.pi * x / 0.003)
+    rgb = np.where(collar[..., None], rgb * (0.9 + 0.1 * rib)[..., None], rgb)
+    hem = SHIRT_SPAN - y
+    rgb *= (1 - 0.12 * smoothstep(0.026, 0.024, hem))[..., None]
+    rgb *= (1 - 0.2 * np.exp(-(((hem - 0.02) / 0.0008) ** 2)) * (np.sin(2 * np.pi * x / 0.004) > 0))[..., None]
     save(path, rgb)
 
 
-def stripes_texture(path, colours, count, size=256, vertical=False, weave=0.0):
-    u, v = np.meshgrid(np.arange(size) / size, np.arange(size) / size)
-    t = u if vertical else v
-    index = (np.floor(t * count).astype(int)) % len(colours)
-    rgb = np.array(colours, dtype=float)[index]
-    seam = np.abs((t * count) % 1 - 0.5) > 0.46
-    rgb[seam] *= 0.85
-    if weave:
-        rgb *= (1 + weave * np.sin(2 * np.pi * 64 * (u + v)))[..., None]
+def trousers_texture(path, size=1024):
+    """Navy twill in each leg's cylindrical layout (u around the leg from the back, v down over
+    TROUSERS_SPAN): diagonal wales 8 mm apart (finer ones would flicker at full length), slight fading and shading, inside and outside
+    seams with stitching, and a hem."""
+    u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
+    shape = (size, size)
+    x, y = u * TROUSERS_ROUND, v * TROUSERS_SPAN
+    twill = np.sin(2 * np.pi * (x + y) / 0.008)
+    fade = noise(shape, 41, 2.2)
+    rgb = np.array([40, 54, 92]) * (1 + 0.05 * twill + 0.06 * fade + 0.015 * noise(shape, 42, 1.0))[..., None]
+    # Seams 3 mm wide and soft, with their topstitching: anything finer would flicker at full
+    # length, where a pixel spans 3 mm.
+    for seam in (0.25, 0.75):
+        d = np.abs(u - seam) * TROUSERS_ROUND
+        rgb *= (1 - 0.25 * np.exp(-((d / 0.0015) ** 2)))[..., None]
+        stitch = np.exp(-(((d - 0.0035) / 0.0012) ** 2)) * (0.6 + 0.4 * np.sin(2 * np.pi * y / 0.006))
+        rgb = rgb * (1 - 0.3 * stitch)[..., None] + np.array([150, 120, 60]) * 0.3 * stitch[..., None]
+    hem = TROUSERS_SPAN - y
+    rgb *= (1 - 0.15 * smoothstep(0.03, 0.028, hem))[..., None]
     save(path, rgb)
 
 
-def shoes_texture(path, size=256):
-    noise = fractal_noise((size, size), seed=13, falloff=1.6)
-    save(path, np.array([92, 58, 36]) * (0.75 + 0.45 * noise[..., None]))
+def shoes_texture(path, size=512):
+    """Brown leather shoes, u along the shoe from the heel to the toe, v up from the sole: a
+    rubber sole edge with a stitched welt, grained leather with a toe cap seam, and laces
+    crossing over the instep between eyelets."""
+    u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
+    shape = (size, size)
+    x, y = u * SHOE_LENGTH, v * SHOE_HEIGHT  # metres; y up from the sole
+    rgb = np.array([96, 60, 36]) * (1 + 0.035 * noise(shape, 51, 1.2) + 0.08 * noise(shape, 52, 2.4))[..., None]
+    # Toe cap seam 6 cm behind the toe.
+    rgb *= (1 - 0.3 * np.exp(-(((SHOE_LENGTH - x - 0.06) / 0.0012) ** 2)) * (y > 0.012))[..., None]
+    # Laces over the instep: two strands crossing, between rows of eyelets.
+    instep = (x > 0.12) & (x < 0.19) & (y > 0.055)
+    period = 0.016
+    cross = np.minimum(np.abs(((x - y) / period) % 1 - 0.5), np.abs(((x + y) / period) % 1 - 0.5))
+    laces = instep & (cross < 0.2)
+    rgb = np.where(laces[..., None], np.array([196, 176, 140]), rgb)
+    # Sole: dark rubber 1.2 cm high, a lighter welt line with stitching just above.
+    rgb = np.where((y < 0.012)[..., None], np.array([42, 36, 32]) * (1 + 0.05 * noise(shape, 53, 1.0))[..., None], rgb)
+    welt = np.exp(-(((y - 0.013) / 0.0012) ** 2))
+    rgb = rgb * (1 - 0.5 * welt)[..., None] + np.array([150, 110, 70]) * 0.5 * welt[..., None]
+    save(path, rgb)
 
 
 def character_textures(directory):
     os.makedirs(directory, exist_ok=True)
-    hair_texture(os.path.join(directory, "hair.png"))
-    skin_texture(os.path.join(directory, "skin.png"))
-    eyes_texture(os.path.join(directory, "eyes.png"))
-    stripes_texture(os.path.join(directory, "shirt.png"), [(196, 42, 42), (238, 228, 205)], 14)
-    stripes_texture(os.path.join(directory, "trousers.png"), [(38, 52, 92), (34, 46, 84)], 48,
-                    vertical=True, weave=0.06)
-    shoes_texture(os.path.join(directory, "shoes.png"))
-    for name in ("hair", "skin", "eyes", "shirt", "trousers", "shoes"):
+    for name, draw in (("hair", hair_texture), ("skin", skin_texture), ("eyes", eyes_texture),
+                       ("shirt", shirt_texture), ("trousers", trousers_texture),
+                       ("shoes", shoes_texture)):
         path = os.path.join(directory, f"{name}.png")
-        print(f"{path}: {os.path.getsize(path) / 1e3:.0f} kB")
+        draw(path)
+        print(f"{path}: {Image.open(path).size[0]} px, {os.path.getsize(path) / 1e3:.0f} kB")
 
 
 # ---------------------------------------------------------------------------- main
