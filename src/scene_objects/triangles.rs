@@ -1,7 +1,6 @@
 // Not yet configurable from a scene file.
 #![allow(dead_code)]
 
-use crate::geometry::coordinates::cartesian::CartesianChart;
 use crate::geometry::coordinates::chart::GeometryChart;
 use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
@@ -9,7 +8,7 @@ use crate::rendering::error::RaytracerError;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
 use crate::rendering::texture::UVCoordinates;
-use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection};
+use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
 use nalgebra::Vector3;
 
 /// Slack on the barycentric bounds, so that a ray through an edge shared by two triangles hits at
@@ -95,15 +94,11 @@ fn within_segment(t: f64) -> bool {
 impl<C: GeometryChart> Hittable<C> for Triangle<C> {
     fn intersects(
         &self,
-        y_start: &Step<C>,
-        y_end: &Step<C>,
+        segment: &Segment<C>,
         _geometry: &dyn Geometry<Chart = C>,
-    ) -> Option<Intersection<CartesianChart>> {
-        let start = y_start
-            .x
-            .chart
-            .transition_point(&y_start.x, self.home_chart);
-        let end = y_end.x.chart.transition_point(&y_end.x, self.home_chart);
+    ) -> Option<Intersection<C>> {
+        let segment = segment.in_chart(self.home_chart);
+        let (start, end) = (segment.start.x, segment.end.x);
         let origin = Vector3::new(start[1], start[2], start[3]);
         let direction = Vector3::new(end[1], end[2], end[3]) - origin;
 
@@ -118,8 +113,8 @@ impl<C: GeometryChart> Hittable<C> for Triangle<C> {
         let point = Point::new(time, point[0], point[1], point[2], self.home_chart);
         Some(Intersection {
             uv: UVCoordinates { u: hit.u, v: hit.v },
-            intersection_point: point.to_cartesian(),
-            t: hit.t,
+            intersection_point: point,
+            s: hit.t,
         })
     }
 
@@ -151,6 +146,7 @@ impl<C: GeometryChart> Hittable<C> for Triangle<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::coordinates::cartesian::CartesianChart;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use approx::assert_abs_diff_eq;
@@ -190,13 +186,13 @@ mod tests {
 
     fn hit(from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<Intersection<CartesianChart>> {
         let (start, end) = segment(from, to);
-        triangle().intersects(&start, &end, &EuclideanSpace::new())
+        triangle().intersects(&Segment::new(&start, &end), &EuclideanSpace::new())
     }
 
     #[test]
     fn front_hit_is_exact() {
         let hit = hit((0.5, 0.5, 0.0), (0.5, 0.5, 10.0)).expect("must hit the front face");
-        assert_abs_diff_eq!(hit.t, 0.5, epsilon = 1e-15);
+        assert_abs_diff_eq!(hit.s, 0.5, epsilon = 1e-15);
         assert_abs_diff_eq!(hit.uv.u, 0.25, epsilon = 1e-15);
         assert_abs_diff_eq!(hit.uv.v, 0.25, epsilon = 1e-15);
         let point = hit.intersection_point;
@@ -210,7 +206,7 @@ mod tests {
     #[test]
     fn back_face_is_hit_too() {
         let hit = hit((1.0, 0.5, 9.0), (1.0, 0.5, 1.0)).expect("triangles are two-sided");
-        assert_abs_diff_eq!(hit.t, 0.5, epsilon = 1e-15);
+        assert_abs_diff_eq!(hit.s, 0.5, epsilon = 1e-15);
         assert_abs_diff_eq!(hit.uv.u, 0.5, epsilon = 1e-15);
         assert_abs_diff_eq!(hit.uv.v, 0.25, epsilon = 1e-15);
     }
@@ -219,7 +215,7 @@ mod tests {
     fn oblique_hit_is_exact() {
         // From (0, 0, 2) towards (1.2, 0.6, 8): z = 5 at t = 1/2, (x, y) = (0.6, 0.3).
         let hit = hit((0.0, 0.0, 2.0), (1.2, 0.6, 8.0)).expect("must hit");
-        assert_abs_diff_eq!(hit.t, 0.5, epsilon = 1e-15);
+        assert_abs_diff_eq!(hit.s, 0.5, epsilon = 1e-15);
         assert_abs_diff_eq!(hit.uv.u, 0.3, epsilon = 1e-15);
         assert_abs_diff_eq!(hit.uv.v, 0.15, epsilon = 1e-15);
     }

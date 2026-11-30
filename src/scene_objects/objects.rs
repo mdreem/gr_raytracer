@@ -1,3 +1,4 @@
+use crate::geometry::atlases::Atlas;
 use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::geometry::Geometry;
@@ -7,7 +8,7 @@ use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
 use crate::rendering::light::redshift::{RayFrequencyData, RedshiftComputer};
 use crate::rendering::texture::TemperatureData;
-use crate::scene_objects::hittable::{ColorComputationData, Hittable};
+use crate::scene_objects::hittable::{ColorComputationData, Hittable, Segment};
 
 /// Build the integration `Step` at the exact object intersection: the position
 /// is the already-solved intersection point (exact, not interpolated), and the
@@ -18,13 +19,11 @@ use crate::scene_objects::hittable::{ColorComputationData, Hittable};
 /// avoids the mismatch that comes from interpolating curvilinear coordinates
 /// (r, theta, phi) along what is really a straight line in Cartesian space.
 ///
-/// `Hittable::intersects` implementations are free to tag their returned
-/// point in whatever convention is easiest for that object (e.g. `Sphere`
-/// always returns `Spherical`, `Disc` always returns `Cartesian`), which does
-/// not necessarily match the geometry's own native coordinate system that
-/// `energy_of_emitter`'s inner products and velocity fields assume. Convert
-/// the intersection point into `y_start`/`y_end`'s coordinate system (the
-/// geometry's native one) before using it as the step's position.
+/// `Hittable::intersects` implementations report their point in whatever chart
+/// of the atlas they are defined in, which need not be the chart of the
+/// segment that `energy_of_emitter`'s inner products and velocity fields
+/// assume. The point must have been transitioned into `y_start`/`y_end`'s
+/// chart before it is used as the step's position.
 fn step_at_intersection<C: CartesianConvertible>(
     y_start: &Step<C>,
     y_end: &Step<C>,
@@ -86,49 +85,42 @@ impl<'a, G: Geometry> Objects<'a, G> {
 
         let redshift_computer = RedshiftComputer::new(self.geometry);
         let mut resulting_color = None;
-        let mut shortest_distance = f64::MAX;
+        let mut nearest_s = f64::INFINITY;
 
-        let y_start_cartesian = y_start.x.get_spatial_vector_cartesian();
+        let segment = Segment::new(y_start, y_end);
 
-        // The step size can be rather large, so it makes sense to sort the objects by their
-        // distance to the y_start point.
+        // The step size can be rather large, so several objects may be hit within one segment:
+        // the one nearest along the segment wins.
         for hittable in &self.objects {
-            if let Some(intersection_data) = hittable.intersects(&y_start, &y_end, self.geometry) {
-                let intersection_point = intersection_data
-                    .intersection_point
-                    .get_spatial_vector_cartesian();
-                let distance = (intersection_point - y_start_cartesian).norm();
-                if distance < shortest_distance {
-                    shortest_distance = distance;
-                    let intersection_point = G::Chart::point_from_cartesian(
-                        y_start.x.chart,
-                        &intersection_data.intersection_point,
-                    );
-                    let intersection_step = step_at_intersection(
-                        y_start,
-                        y_end,
-                        intersection_point,
-                        intersection_data.t,
-                    );
-                    let emitter_energy =
-                        hittable.energy_of_emitter(self.geometry, &intersection_step)?;
-                    let redshift = redshift_computer
-                        .compute_redshift_from_energies(emitter_energy, frequency.observer_energy);
-                    let temperature =
-                        hittable.temperature_of_emitter(&intersection_point, self.geometry)?;
+            if let Some(intersection_data) = hittable.intersects(&segment, self.geometry)
+                && intersection_data.s < nearest_s
+            {
+                nearest_s = intersection_data.s;
+                // Exact atlas transition, not via the Cartesian view.
+                let hit_point = intersection_data.intersection_point;
+                let intersection_point = hit_point
+                    .chart
+                    .transition_point(&hit_point, y_start.x.chart);
+                let intersection_step =
+                    step_at_intersection(y_start, y_end, intersection_point, intersection_data.s);
+                let emitter_energy =
+                    hittable.energy_of_emitter(self.geometry, &intersection_step)?;
+                let redshift = redshift_computer
+                    .compute_redshift_from_energies(emitter_energy, frequency.observer_energy);
+                let temperature =
+                    hittable.temperature_of_emitter(&intersection_point, self.geometry)?;
 
-                    let color_computation_data = ColorComputationData {
-                        uv: intersection_data.uv,
-                        temperature_data: TemperatureData {
-                            redshift,
-                            temperature,
-                        },
-                        frequency: *frequency,
-                        remaining_steps,
-                    };
-                    resulting_color =
-                        Some(hittable.color_at_uv(&color_computation_data, self.geometry)?);
-                }
+                let color_computation_data = ColorComputationData {
+                    uv: intersection_data.uv,
+                    temperature_data: TemperatureData {
+                        redshift,
+                        temperature,
+                    },
+                    frequency: *frequency,
+                    remaining_steps,
+                };
+                resulting_color =
+                    Some(hittable.color_at_uv(&color_computation_data, self.geometry)?);
             }
         }
         Ok(resulting_color)
@@ -139,9 +131,9 @@ impl<'a, G: Geometry> Objects<'a, G> {
 mod tests {
     use super::*;
     use crate::geometry::coordinates::cartesian::CartesianChart;
-    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::point::Point;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::rendering::light::color::Color;
     use crate::rendering::texture::CheckerMapper;
     use crate::scene_objects::sphere::Sphere;
@@ -321,8 +313,8 @@ mod tests {
         assert!(result.is_some());
 
         // The same segment right after a chart switch: the end in the rotated chart.
-        use crate::geometry::coordinates::spherical::RotatedSpherical;
         use crate::geometry::atlases::spherical::SphericalChart;
+        use crate::geometry::coordinates::spherical::RotatedSpherical;
         let rotated = SphericalChart::Rotated(RotatedSpherical { rotation: 90.0 });
         let step_end_rotated = step_end.in_chart(rotated);
         assert_ne!(step_start.x.chart, step_end_rotated.x.chart);
@@ -333,5 +325,202 @@ mod tests {
         assert_abs_diff_eq!(switched.x, expected.x, epsilon = 1e-9);
         assert_abs_diff_eq!(switched.y, expected.y, epsilon = 1e-9);
         assert_abs_diff_eq!(switched.z, expected.z, epsilon = 1e-9);
+    }
+
+    /// Hit of one object, as (point in the segment's chart, u, v, s).
+    type Hit = Option<([f64; 4], f64, f64, f64)>;
+
+    fn hit_in_segment_chart<C: crate::geometry::coordinates::chart::GeometryChart>(
+        hittable: &dyn Hittable<C>,
+        start: &Step<C>,
+        end: &Step<C>,
+        geometry: &dyn Geometry<Chart = C>,
+    ) -> Hit {
+        let intersection = hittable.intersects(&Segment::new(start, end), geometry)?;
+        let point = intersection.intersection_point;
+        let point = point.chart.transition_point(&point, start.x.chart);
+        Some((
+            point.vector.into(),
+            intersection.uv.u,
+            intersection.uv.v,
+            intersection.s,
+        ))
+    }
+
+    /// A straight step between two points of the Cartesian view, expressed in `chart`.
+    fn chord<C: crate::geometry::coordinates::chart::GeometryChart>(
+        chart: C,
+        from: [f64; 3],
+        to: [f64; 3],
+    ) -> (Step<C>, Step<C>) {
+        let start =
+            C::point_from_cartesian(chart, &Point::new_cartesian(0.0, from[0], from[1], from[2]));
+        let end = C::point_from_cartesian(chart, &Point::new_cartesian(0.0, to[0], to[1], to[2]));
+        let d = end.vector - start.vector;
+        let step = |x: Point<C>, t: f64, step: usize| Step {
+            x,
+            p: FourVector::new(1.0, d[1], d[2], d[3], x),
+            t,
+            step,
+        };
+        (step(start, 0.0, 0), step(end, 0.5, 1))
+    }
+
+    fn regression_objects<C: crate::geometry::coordinates::chart::GeometryChart>()
+    -> Vec<Box<dyn Hittable<C>>> {
+        use crate::rendering::light::temperature::ConstantTemperatureComputer;
+        use crate::scene_objects::disc::Disc;
+        let checker = || {
+            Arc::new(CheckerMapper::new(
+                3.0,
+                7.0,
+                5.0,
+                Color::new(200, 50, 50, 255),
+                Color::new(50, 50, 200, 255),
+            ))
+        };
+        vec![
+            Box::new(Sphere::new(
+                1.5,
+                checker(),
+                Point::new_cartesian(0.0, 0.0, 0.0, 8.0),
+                3000.0,
+            )),
+            Box::new(Disc::new(
+                4.0,
+                10.0,
+                checker(),
+                Box::new(ConstantTemperatureComputer::new(4000.0)),
+                1.0,
+            )),
+        ]
+    }
+
+    /// Two chords through the sphere, two through the disc, in the Cartesian view.
+    const REGRESSION_CHORDS: [([f64; 3], [f64; 3]); 4] = [
+        ([0.5, 0.3, 11.0], [0.6, 0.35, 6.0]),
+        ([-0.4, 0.9, 5.0], [0.2, -0.3, 9.5]),
+        ([6.0, 1.0, 0.4], [6.1, 1.2, -0.3]),
+        ([-3.0, -5.0, -0.2], [-3.3, -4.6, 0.5]),
+    ];
+
+    fn describe_hits<G: Geometry>(name: &str, geometry: &G, chart: G::Chart) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (i, (from, to)) in REGRESSION_CHORDS.iter().enumerate() {
+            let (start, end) = chord(chart, *from, *to);
+            let mut objects = Objects::new(geometry);
+            for (j, hittable) in regression_objects().into_iter().enumerate() {
+                let hit = hit_in_segment_chart(hittable.as_ref(), &start, &end, geometry);
+                lines.push(format!("{name} chord {i} object {j}: {hit:?}"));
+                objects.add_object(hittable);
+            }
+            let frequency = RayFrequencyData {
+                observer_energy: geometry.signature()[0],
+                p_t: 1.0,
+                p_phi: 0.0,
+            };
+            let radiance = objects
+                .intersects(&start, &end, &frequency, &[])
+                .map(|r| r.map(|r| [r.x, r.y, r.z, r.transmittance]));
+            lines.push(format!("{name} chord {i} radiance: {radiance:?}"));
+        }
+        lines
+    }
+
+    /// Hits of spheres and discs, and the colour `Objects` composes from them, recorded bit for
+    /// bit before `Hittable::intersects` took a segment and returned the hit point in the
+    /// geometry's atlas instead of the Cartesian view. The interface change must not alter
+    /// images.
+    #[test]
+    fn sphere_and_disc_hits_are_unchanged_by_the_segment_interface() {
+        use crate::geometry::atlases::spherical::SphericalChart;
+        use crate::geometry::coordinates::spherical::RotatedSpherical;
+        use crate::geometry::spacetimes::kerr::Kerr;
+        use crate::geometry::spacetimes::kerr_bl::KerrBL;
+        use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
+        let rotated = |rotation| SphericalChart::Rotated(RotatedSpherical { rotation });
+
+        let schwarzschild = Schwarzschild::new(2.0, 1e-4);
+        let kerr = Kerr::new(1.0, 0.5, 1e-4);
+        let kerr_bl = KerrBL::new(1.0, 0.5, 1e-4);
+        let actual = [
+            describe_hits(
+                "euclidean",
+                &EuclideanSpace::new(),
+                CartesianChart::Cartesian,
+            ),
+            describe_hits("schwarzschild", &schwarzschild, rotated(0.0)),
+            describe_hits("schwarzschild-rotated", &schwarzschild, rotated(90.0)),
+            describe_hits("kerr", &kerr, kerr.kerr_schild_chart()),
+            describe_hits("kerr-bl", &kerr_bl, kerr_bl.boyer_lindquist_chart()),
+        ]
+        .concat();
+
+        let expected = [
+            "euclidean chord 0 object 0: Some(([0.0, 0.5326783359125683, 0.31633916795628414, 9.366083204371588], 0.41470942871491023, 0.135525905980047, 0.32678335912568257))",
+            "euclidean chord 0 object 1: None",
+            "euclidean chord 0 radiance: Ok(Some([0.25538724874935814, 0.1479483216599326, 0.04527956545427967, 0.0]))",
+            "euclidean chord 1 object 0: Some(([0.0, -0.18799914639160775, 0.47599829278321554, 6.590006402062942], 0.19013355903045792, 0.889171331454425, 0.35333475601398706))",
+            "euclidean chord 1 object 1: None",
+            "euclidean chord 1 radiance: Ok(Some([0.12877815280731883, 0.07128080836358026, 0.5532954873079715, 0.0]))",
+            "euclidean chord 2 object 0: None",
+            "euclidean chord 2 object 1: Some(([0.0, 6.057142857142857, 1.1142857142857143, 0.0], 0.6769296841489723, 0.5325483852915562, 0.5714285714285715))",
+            "euclidean chord 2 radiance: Ok(Some([0.25538724874935814, 0.1479483216599326, 0.04527956545427967, 0.0]))",
+            "euclidean chord 3 object 0: None",
+            "euclidean chord 3 object 1: Some(([0.0, -3.085714285714286, -4.885714285714285, 0.0], 0.4208548066531368, 0.37468677720079996, 0.28571428571428575))",
+            "euclidean chord 3 radiance: Ok(Some([0.12877815280731883, 0.07128080836358026, 0.5532954873079715, 0.0]))",
+            "schwarzschild chord 0 object 0: Some(([0.0, 9.386550552250036, 0.06604983212344599, 0.5358964643394295], 0.41470942871491023, 0.1355259059800457, 0.3267833591256822))",
+            "schwarzschild chord 0 object 1: None",
+            "schwarzschild chord 0 radiance: Ok(Some([0.36584382838054463, 0.21193689451451922, 0.06486326022274737, 0.0]))",
+            "schwarzschild chord 1 object 0: Some(([0.0, 6.609848896382357, 0.07750434829172664, 1.9469482690878588], 0.1901335590304577, 0.8891713314544245, 0.3533347560139872))",
+            "schwarzschild chord 1 object 1: None",
+            "schwarzschild chord 1 radiance: Ok(Some([0.22110545290482683, 0.12238547512195613, 0.9499798424230322, 0.0]))",
+            "schwarzschild chord 2 object 0: None",
+            "schwarzschild chord 2 object 1: Some(([0.0, 6.158783341285677, 1.5707963267948966, 0.18192818561244892], 0.6769296841489724, 0.5325483852915562, 0.5714285714285723))",
+            "schwarzschild chord 2 radiance: Ok(Some([0.427710346914153, 0.24777677152017757, 0.07583205012548899, 0.0]))",
+            "schwarzschild chord 3 object 0: None",
+            "schwarzschild chord 3 object 1: Some(([0.0, 5.778567013948517, 1.5707963267948966, -2.1341125882868646], 0.4208548066531368, 0.3746867772007999, 0.2857142857142849))",
+            "schwarzschild chord 3 radiance: Ok(Some([0.06973776524073778, 0.03860099070738391, 0.2996283916292516, 0.0]))",
+            "schwarzschild-rotated chord 0 object 0: Some(([0.0, 9.386550552250032, 1.5370886214215245, -1.513984411802671], 0.4147094287149099, 0.13552590598004707, 0.3267833591256828))",
+            "schwarzschild-rotated chord 0 object 1: None",
+            "schwarzschild-rotated chord 0 radiance: Ok(Some([0.36584382838054486, 0.21193689451451936, 0.06486326022274741, 0.0]))",
+            "schwarzschild-rotated chord 1 object 0: Some(([0.0, 6.609848896382357, 1.4987204473011015, -1.5993165070925006], 0.19013355903045803, 0.8891713314544248, 0.35333475601398706))",
+            "schwarzschild-rotated chord 1 object 1: None",
+            "schwarzschild-rotated chord 1 radiance: Ok(Some([0.22110545290482683, 0.12238547512195613, 0.9499798424230322, 0.0]))",
+            "schwarzschild-rotated chord 2 object 0: None",
+            "schwarzschild-rotated chord 2 object 1: Some(([0.0, 6.158783341285677, 1.3888681411824477, 1.1264439897817636e-17], 0.6769296841489724, 0.5325483852915562, 0.5714285714285714))",
+            "schwarzschild-rotated chord 2 radiance: Ok(Some([0.42840041606852475, 0.2481765353052473, 0.07595439778221959, 0.0]))",
+            "schwarzschild-rotated chord 3 object 0: None",
+            "schwarzschild-rotated chord 3 object 1: Some(([0.0, 5.778567013948517, 2.578276392097825, -3.141592653589793], 0.42085480665313674, 0.3746867772007999, 0.28571428571428625))",
+            "schwarzschild-rotated chord 3 radiance: Ok(Some([0.06719659479596594, 0.03719441141156191, 0.28871024977893034, 0.0]))",
+            "kerr chord 0 object 0: Some(([0.0, 0.5326783359125683, 0.31633916795628414, 9.366083204371588], 0.41470942871491023, 0.135525905980047, 0.32678335912568257))",
+            "kerr chord 0 object 1: None",
+            "kerr chord 0 radiance: Ok(Some([0.07488818250317172, 0.0433834538245905, 0.013277500650521136, 0.0]))",
+            "kerr chord 1 object 0: Some(([0.0, -0.18799914639160775, 0.47599829278321554, 6.590006402062942], 0.19013355903045792, 0.889171331454425, 0.35333475601398706))",
+            "kerr chord 1 object 1: None",
+            "kerr chord 1 radiance: Ok(Some([14.702510348608904, 8.138079323057239, 63.16935326876137, 0.0]))",
+            "kerr chord 2 object 0: None",
+            "kerr chord 2 object 1: Some(([0.0, 6.057142857142857, 1.1142857142857143, 0.0], 0.6752634957251628, 0.5322418694966101, 0.5714285714285715))",
+            "kerr chord 2 radiance: Ok(Some([0.3725282208871122, 0.2158092282254065, 0.06604838747363946, 0.0]))",
+            "kerr chord 3 object 0: None",
+            "kerr chord 3 object 1: Some(([0.0, -3.085714285714286, -4.885714285714285, 0.0], 0.42181921139485745, 0.37621375137519103, 0.28571428571428575))",
+            "kerr chord 3 radiance: Ok(Some([0.08686271958302028, 0.04807993229877102, 0.3732057784094217, 0.0]))",
+            "kerr-bl chord 0 object 0: Some(([-2.1282672827239164, 9.386492703774477, 0.06595659457305639, 0.5389438958996196], 0.41470942871491023, 0.13552590598004646, 0.3267833591256824))",
+            "kerr-bl chord 0 object 1: None",
+            "kerr-bl chord 0 radiance: Ok(Some([0.3022506098683806, 0.1750967233865483, 0.05358833042820695, 0.0]))",
+            "kerr-bl chord 1 object 0: Some(([-1.7280469972329378, 6.6097361659209675, 0.07728442275590021, 1.9532826755009687], 0.19013355903045714, 0.8891713314544233, 0.35333475601398756))",
+            "kerr-bl chord 1 object 1: None",
+            "kerr-bl chord 1 radiance: Ok(Some([0.16523378761079136, 0.0914595969356377, 0.70992716577201, 0.0]))",
+            "kerr-bl chord 2 object 0: None",
+            "kerr-bl chord 2 object 1: Some(([-1.6409330418794494, 6.138453571128315, 1.5707963267948966, 0.18933066928922315], 0.6752634957251628, 0.5322418694966101, 0.5714285714285718))",
+            "kerr-bl chord 2 radiance: Ok(Some([0.3427474564895322, 0.19855694123007583, 0.06076832718315053, 0.0]))",
+            "kerr-bl chord 3 object 0: None",
+            "kerr-bl chord 3 object 1: Some(([-1.5644273085189786, 5.756894712837284, 1.5707963267948966, -2.1256343794778627], 0.4218192113948574, 0.376213751375191, 0.28571428571428514))",
+            "kerr-bl chord 3 radiance: Ok(Some([0.09502846253044299, 0.052599804229628656, 0.408289902733568, 0.0]))",
+        ];
+        assert_eq!(actual.len(), expected.len());
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert_eq!(actual, expected);
+        }
     }
 }

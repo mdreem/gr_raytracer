@@ -9,7 +9,7 @@ use crate::rendering::light::radiance::Radiance;
 use crate::rendering::light::redshift::RayFrequencyData;
 use crate::rendering::light::temperature::TemperatureComputer;
 use crate::rendering::texture::{TextureMapHandle, UVCoordinates};
-use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection};
+use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
 use crate::scene_objects::volumetric_disc::CylinderIntersection::{
     NoIntersection, OneIntersection, Parallel, TwoIntersections,
 };
@@ -732,7 +732,7 @@ impl VolumetricDisc {
                 intersection_point[1],
                 intersection_point[2],
             ),
-            t,
+            s: t,
         })
     }
 }
@@ -740,11 +740,18 @@ impl VolumetricDisc {
 impl<C: GeometryChart> Hittable<C> for VolumetricDisc {
     fn intersects(
         &self,
-        y_start: &Step<C>,
-        y_end: &Step<C>,
+        segment: &Segment<C>,
         _geometry: &dyn Geometry<Chart = C>,
-    ) -> Option<Intersection<CartesianChart>> {
-        self.intersects_internal(&y_start.x, &y_end.x)
+    ) -> Option<Intersection<C>> {
+        let intersection = self.intersects_internal(&segment.start.x, &segment.end.x)?;
+        Some(Intersection {
+            uv: intersection.uv,
+            intersection_point: C::point_from_cartesian(
+                segment.start.x.chart,
+                &intersection.intersection_point,
+            ),
+            s: intersection.s,
+        })
     }
 
     fn color_at_uv(
@@ -786,8 +793,8 @@ impl<C: GeometryChart> Hittable<C> for VolumetricDisc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::four_vector::FourVector;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::rendering::light::color::{CIETristimulus, Color};
     use crate::rendering::texture::{CheckerMapper, TemperatureData, TextureMap};
     use approx::assert_abs_diff_eq;

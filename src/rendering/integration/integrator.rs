@@ -15,7 +15,7 @@ use crate::rendering::ray::{IntegratedRay, Ray};
 use log::debug;
 use std::sync::Arc;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Step<C: CartesianConvertible> {
     pub x: Point<C>,
     pub p: FourVector<C>,

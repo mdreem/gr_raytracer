@@ -1,4 +1,3 @@
-use crate::geometry::coordinates::cartesian::CartesianChart;
 use crate::geometry::coordinates::chart::GeometryChart;
 use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
@@ -7,7 +6,7 @@ use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
 use crate::rendering::light::temperature::TemperatureComputer;
 use crate::rendering::texture::{TextureMapHandle, UVCoordinates};
-use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection};
+use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
 use nalgebra::Vector3;
 use roots::{SimpleConvergency, find_root_brent};
 
@@ -47,7 +46,7 @@ impl Disc {
         direction: Vector3<f64>,
         t: f64,
         chart: C,
-    ) -> Option<Intersection<CartesianChart>> {
+    ) -> Option<Intersection<C>> {
         // In-plane coordinates are interpolated at t; z is pinned to the disc
         // plane (z = 0). For the linear branch the chord already crosses at
         // z = 0, but the cubic branch solves z(s) = 0 on the reconstructed
@@ -62,8 +61,8 @@ impl Disc {
         // In Kerr charts the equatorial Cartesian radius obeys
         // x^2 + y^2 = r^2 + a^2, so the Cartesian norm must not be compared
         // against them directly.
-        let r =
-            geometry.get_radial_coordinate(&C::point_from_cartesian(chart, &intersection_point_p));
+        let intersection_point_c = C::point_from_cartesian(chart, &intersection_point_p);
+        let r = geometry.get_radial_coordinate(&intersection_point_c);
 
         if r >= self.center_disk_inner_radius && r <= self.center_disk_outer_radius {
             let vector_in_plane = intersection_point - center;
@@ -77,8 +76,8 @@ impl Disc {
 
             return Some(Intersection {
                 uv: UVCoordinates { u, v },
-                intersection_point: intersection_point_p,
-                t,
+                intersection_point: intersection_point_c,
+                s: t,
             });
         } else {
             return None;
@@ -89,10 +88,10 @@ impl Disc {
 impl<C: GeometryChart> Hittable<C> for Disc {
     fn intersects(
         &self,
-        y_start: &Step<C>,
-        y_end: &Step<C>,
+        segment: &Segment<C>,
         geometry: &dyn Geometry<Chart = C>,
-    ) -> Option<Intersection<CartesianChart>> {
+    ) -> Option<Intersection<C>> {
+        let (y_start, y_end) = (&segment.start, &segment.end);
         // z x y
         let normal = Vector3::new(0.0, 0.0, 1.0);
         let center = Vector3::new(0.0, 0.0, 0.0);
@@ -260,9 +259,9 @@ impl<C: GeometryChart> Hittable<C> for Disc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::coordinates::conversion::CartesianConvertible;
-    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
+    use crate::geometry::coordinates::cartesian::CartesianChart;
     use crate::geometry::four_vector::FourVector;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::spacetimes::kerr::Kerr;
     use crate::rendering::light::color::Color;
     use crate::rendering::light::temperature::ConstantTemperatureComputer;
@@ -285,20 +284,20 @@ mod tests {
         )
     }
 
-    fn crossing_at<C: CartesianConvertible>(chart: C, x: f64) -> (Step<C>, Step<C>) {
+    fn crossing_at<C: GeometryChart>(chart: C, x: f64) -> Segment<C> {
         let start = C::point_from_cartesian(chart, &Point::new_cartesian(0.0, x, 0.0, 0.1));
         let end = C::point_from_cartesian(chart, &Point::new_cartesian(0.0, x, 0.0, -0.1));
         // Straight-line tangent, so the Cubic Hermite reduces to the linear crossing this fixture describes.
         let dir = end.get_spatial_vector_cartesian() - start.get_spatial_vector_cartesian();
         let p = FourVector::new(1.0, dir[0], dir[1], dir[2], start);
-        (
-            Step {
+        Segment::new(
+            &Step {
                 x: start,
                 p,
                 t: 0.0,
                 step: 0,
             },
-            Step {
+            &Step {
                 x: end,
                 p,
                 t: 1.0,
@@ -318,16 +317,16 @@ mod tests {
 
         // Cartesian R = 0.8 -> BL r = sqrt(0.64 - 0.499^2) ~ 0.625 < 0.795:
         // no gas there.
-        let (start, end) = crossing_at(geometry.kerr_schild_chart(), 0.8);
-        assert!(disc.intersects(&start, &end, &geometry).is_none());
+        let segment = crossing_at(geometry.kerr_schild_chart(), 0.8);
+        assert!(disc.intersects(&segment, &geometry).is_none());
 
         // Cartesian R = 0.95 -> BL r ~ 0.808 > 0.795: inside the disc.
-        let (start, end) = crossing_at(geometry.kerr_schild_chart(), 0.95);
-        assert!(disc.intersects(&start, &end, &geometry).is_some());
+        let segment = crossing_at(geometry.kerr_schild_chart(), 0.95);
+        assert!(disc.intersects(&segment, &geometry).is_some());
 
         // Outer edge: Cartesian R = 8.01 -> BL r ~ 7.994 < 8.0: still gas.
-        let (start, end) = crossing_at(geometry.kerr_schild_chart(), 8.01);
-        assert!(disc.intersects(&start, &end, &geometry).is_some());
+        let segment = crossing_at(geometry.kerr_schild_chart(), 8.01);
+        assert!(disc.intersects(&segment, &geometry).is_some());
     }
 
     #[test]
@@ -335,12 +334,12 @@ mod tests {
         let geometry = EuclideanSpace::new();
         let disc = create_disc(3.05, 8.0);
 
-        let (start, end) = crossing_at(CartesianChart::Cartesian, 3.0);
-        assert!(disc.intersects(&start, &end, &geometry).is_none());
-        let (start, end) = crossing_at(CartesianChart::Cartesian, 3.1);
-        assert!(disc.intersects(&start, &end, &geometry).is_some());
-        let (start, end) = crossing_at(CartesianChart::Cartesian, 8.1);
-        assert!(disc.intersects(&start, &end, &geometry).is_none());
+        let segment = crossing_at(CartesianChart::Cartesian, 3.0);
+        assert!(disc.intersects(&segment, &geometry).is_none());
+        let segment = crossing_at(CartesianChart::Cartesian, 3.1);
+        assert!(disc.intersects(&segment, &geometry).is_some());
+        let segment = crossing_at(CartesianChart::Cartesian, 8.1);
+        assert!(disc.intersects(&segment, &geometry).is_none());
     }
 
     #[test]
@@ -353,9 +352,9 @@ mod tests {
 
         // Cartesian R such that BL r == inner edge: R = sqrt(r^2 + a^2).
         let r_inner_cartesian = (0.795f64 * 0.795 + 0.499 * 0.499).sqrt();
-        let (start, end) = crossing_at(geometry.kerr_schild_chart(), r_inner_cartesian + 1e-6);
+        let segment = crossing_at(geometry.kerr_schild_chart(), r_inner_cartesian + 1e-6);
         let intersection = disc
-            .intersects(&start, &end, &geometry)
+            .intersects(&segment, &geometry)
             .expect("should hit the inner edge");
         // u = 0.5 + 0.5 * r_normalized * cos(phi); at phi = 0 and
         // r_normalized ~ 0 this is ~0.5.
@@ -369,21 +368,15 @@ mod tests {
     /// returns `m0`/`m1` directly as the cubic's endpoint slopes. Used to
     /// exercise the same-side cubic branch, where both endpoints share a sign
     /// and the straight chord finds no crossing.
-    fn dip_steps(
-        x: f64,
-        z0: f64,
-        z1: f64,
-        m0: f64,
-        m1: f64,
-    ) -> (Step<CartesianChart>, Step<CartesianChart>) {
-        (
-            Step {
+    fn dip_steps(x: f64, z0: f64, z1: f64, m0: f64, m1: f64) -> Segment<CartesianChart> {
+        Segment::new(
+            &Step {
                 x: Point::new_cartesian(0.0, x, 0.0, z0),
                 p: FourVector::new(1.0, 0.0, 0.0, m0, Point::new_cartesian(0.0, x, 0.0, z0)),
                 t: 0.0,
                 step: 0,
             },
-            Step {
+            &Step {
                 x: Point::new_cartesian(0.0, x, 0.0, z1),
                 p: FourVector::new(1.0, 0.0, 0.0, m1, Point::new_cartesian(0.0, x, 0.0, z1)),
                 t: 1.0,
@@ -401,9 +394,9 @@ mod tests {
         // numerically stable quadratic solve.
         let geometry = EuclideanSpace::new();
         let disc = create_disc(3.0, 8.0);
-        let (start, end) = dip_steps(5.0, 0.1, 0.1, -1.0, 1.0);
+        let segment = dip_steps(5.0, 0.1, 0.1, -1.0, 1.0);
         let hit = disc
-            .intersects(&start, &end, &geometry)
+            .intersects(&segment, &geometry)
             .expect("cubic must catch the same-side dip");
         // The hit must sit on the disc plane, not at the chord's z (0.1);
         // otherwise the radius/UV/emitter are evaluated off the disc.
@@ -416,8 +409,8 @@ mod tests {
         // still dips below zero and back.
         let geometry = EuclideanSpace::new();
         let disc = create_disc(3.0, 8.0);
-        let (start, end) = dip_steps(5.0, 0.1, 0.3, -2.0, 1.0);
-        assert!(disc.intersects(&start, &end, &geometry).is_some());
+        let segment = dip_steps(5.0, 0.1, 0.3, -2.0, 1.0);
+        assert!(disc.intersects(&segment, &geometry).is_some());
     }
 
     #[test]
@@ -427,8 +420,8 @@ mod tests {
         // the "turning points exist but no sub-interval brackets a root" path.
         let geometry = EuclideanSpace::new();
         let disc = create_disc(3.0, 8.0);
-        let (start, end) = dip_steps(5.0, 0.1, 0.3, 1.0, 1.0);
-        assert!(disc.intersects(&start, &end, &geometry).is_none());
+        let segment = dip_steps(5.0, 0.1, 0.3, 1.0, 1.0);
+        assert!(disc.intersects(&segment, &geometry).is_none());
     }
 
     #[test]
@@ -437,8 +430,8 @@ mod tests {
         // (discriminant < 0), so the early-out returns None without a solve.
         let geometry = EuclideanSpace::new();
         let disc = create_disc(3.0, 8.0);
-        let (start, end) = dip_steps(5.0, 0.1, 1.0, 1.0, 1.0);
-        assert!(disc.intersects(&start, &end, &geometry).is_none());
+        let segment = dip_steps(5.0, 0.1, 1.0, 1.0, 1.0);
+        assert!(disc.intersects(&segment, &geometry).is_none());
     }
 
     #[test]
@@ -447,7 +440,7 @@ mod tests {
         // inner edge (3.0), so the crossing lands off the gas: None.
         let geometry = EuclideanSpace::new();
         let disc = create_disc(3.0, 8.0);
-        let (start, end) = dip_steps(1.0, 0.1, 0.1, -1.0, 1.0);
-        assert!(disc.intersects(&start, &end, &geometry).is_none());
+        let segment = dip_steps(1.0, 0.1, 0.1, -1.0, 1.0);
+        assert!(disc.intersects(&segment, &geometry).is_none());
     }
 }
