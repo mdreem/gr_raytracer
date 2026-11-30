@@ -408,6 +408,21 @@ pub enum ObjectsConfig {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flatness_tolerance: Option<f64>,
     },
+    /// The triangles of a Wavefront OBJ file (`v`, `vt` and `f` lines; polygons are split into
+    /// fans), each one like a `Triangle` with that home chart and material: vertices in the
+    /// Cartesian view, texture coordinates from `vt` where every corner of a face has one.
+    /// Scene setup checks them like configured triangles and warns once per check.
+    TriangleMesh {
+        /// Path of the OBJ file, relative to the working directory.
+        path: String,
+        #[serde(default)]
+        home_chart: HomeChartConfig,
+        texture: TextureConfig,
+        temperature: f64,
+        /// Bound on the relative flatness deviation before scene setup warns; default 1e-4.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flatness_tolerance: Option<f64>,
+    },
 }
 
 impl Default for ObjectsConfig {

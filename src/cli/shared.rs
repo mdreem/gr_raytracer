@@ -26,11 +26,12 @@ use crate::rendering::stars::star_catalog::StarCatalog;
 use crate::rendering::texture::{
     BlackBodyMapper, CheckerMapper, TextureData, TextureMapHandle, TextureMapperFactory,
 };
+use crate::scene_objects::obj::{self, ObjTriangle};
 use crate::scene_objects::objects::Objects;
 use crate::scene_objects::triangle_validation::{self, DEFAULT_FLATNESS_TOLERANCE};
 use crate::scene_objects::triangles::{Triangle, TriangleMesh};
 use crate::{configuration, scene_objects};
-use log::debug;
+use log::{debug, info};
 use nalgebra::Vector3;
 use std::f64::consts::PI;
 use std::io::Write;
@@ -273,12 +274,70 @@ where
     Ok(triangle)
 }
 
-/// Triangles of the scene collected into one mesh.
+/// The material and home chart shared by the triangles of one mesh.
 struct TriangleGroup<C: GeometryChart> {
     home_chart: C,
     texture: TextureConfig,
     temperature: f64,
-    triangles: Vec<Triangle<C>>,
+}
+
+/// The triangles of a scene, in configuration order, for validation and then grouping into
+/// meshes: those sharing a home chart and a material form one mesh, so that each segment is
+/// transitioned into a home chart only once.
+struct ConfiguredTriangles<C: GeometryChart> {
+    /// Each triangle with its flatness tolerance.
+    triangles: Vec<(Triangle<C>, f64)>,
+    /// Index into `groups` for each triangle.
+    group_of: Vec<usize>,
+    groups: Vec<TriangleGroup<C>>,
+}
+
+impl<C: GeometryChart> ConfiguredTriangles<C> {
+    fn new() -> Self {
+        ConfiguredTriangles {
+            triangles: Vec::new(),
+            group_of: Vec::new(),
+            groups: Vec::new(),
+        }
+    }
+
+    fn push(
+        &mut self,
+        triangle: Triangle<C>,
+        tolerance: f64,
+        texture: &TextureConfig,
+        temperature: f64,
+    ) {
+        let chart = triangle.home_chart();
+        let group = self.groups.iter().position(|group| {
+            group.home_chart == chart
+                && group.texture == *texture
+                && group.temperature == temperature
+        });
+        let group = group.unwrap_or_else(|| {
+            self.groups.push(TriangleGroup {
+                home_chart: chart,
+                texture: texture.clone(),
+                temperature,
+            });
+            self.groups.len() - 1
+        });
+        self.triangles.push((triangle, tolerance));
+        self.group_of.push(group);
+    }
+
+    /// The meshes: each group with its triangles.
+    fn into_meshes(self) -> Vec<(TriangleGroup<C>, Vec<Triangle<C>>)> {
+        let mut meshes: Vec<_> = self
+            .groups
+            .into_iter()
+            .map(|group| (group, Vec::new()))
+            .collect();
+        for ((triangle, _), group) in self.triangles.into_iter().zip(self.group_of) {
+            meshes[group].1.push(triangle);
+        }
+        meshes
+    }
 }
 
 /// The home chart a triangle's configuration asks for, in `geometry`'s atlas.
@@ -409,11 +468,7 @@ where
     };
 
     let mut objects = Objects::new(geometry);
-    // Triangles sharing a home chart and a material form one mesh, so that each segment is
-    // transitioned into a home chart only once.
-    let mut triangle_groups: Vec<TriangleGroup<G::Chart>> = Vec::new();
-    // All triangles in configuration order, with their flatness tolerances, for validation.
-    let mut configured_triangles = Vec::new();
+    let mut configured_triangles = ConfiguredTriangles::new();
     for object in config.objects {
         match object {
             configuration::ObjectsConfig::Sphere {
@@ -579,38 +634,55 @@ where
                     uvs,
                     &home_chart_config,
                 )?;
-                let chart = triangle.home_chart();
-                configured_triangles.push((
-                    triangle.clone(),
+                configured_triangles.push(
+                    triangle,
                     flatness_tolerance.unwrap_or(DEFAULT_FLATNESS_TOLERANCE),
-                ));
-                let group = triangle_groups.iter_mut().find(|group| {
-                    group.home_chart == chart
-                        && group.texture == texture
-                        && group.temperature == temperature
-                });
-                match group {
-                    Some(group) => group.triangles.push(triangle),
-                    None => triangle_groups.push(TriangleGroup {
-                        home_chart: chart,
-                        texture,
+                    &texture,
+                    temperature,
+                );
+            }
+            configuration::ObjectsConfig::TriangleMesh {
+                path,
+                home_chart: home_chart_config,
+                texture,
+                temperature,
+                flatness_tolerance,
+            } => {
+                let triangles = obj::load(&path).map_err(RaytracerError::InvalidConfiguration)?;
+                info!("Loaded {} triangles from {}", triangles.len(), path);
+                for (index, ObjTriangle { vertices, uvs }) in triangles.into_iter().enumerate() {
+                    let triangle = triangle_from_config(
+                        geometry,
+                        camera_position.chart,
+                        vertices,
+                        uvs,
+                        &home_chart_config,
+                    )
+                    .map_err(|e| {
+                        RaytracerError::InvalidConfiguration(format!(
+                            "triangle {index} of {path:?}: {e}"
+                        ))
+                    })?;
+                    configured_triangles.push(
+                        triangle,
+                        flatness_tolerance.unwrap_or(DEFAULT_FLATNESS_TOLERANCE),
+                        &texture,
                         temperature,
-                        triangles: vec![triangle],
-                    }),
+                    );
                 }
             }
         }
     }
-    let validation = triangle_validation::validate(geometry, &configured_triangles);
+    let validation = triangle_validation::validate(geometry, &configured_triangles.triangles);
     validation.log();
-    for group in triangle_groups {
+    for (group, triangles) in configured_triangles.into_meshes() {
         debug!(
             "Adding a mesh of {} triangles in {:?}",
-            group.triangles.len(),
+            triangles.len(),
             group.home_chart
         );
         let texture_mapper = get_texture_mapper(&mut texture_mapper_factory, group.texture)?;
-        let mesh = TriangleMesh::new(group.triangles, texture_mapper, group.temperature)
+        let mesh = TriangleMesh::new(triangles, texture_mapper, group.temperature)
             .map_err(RaytracerError::InvalidConfiguration)?;
         objects.add_object(Box::new(mesh));
     }
@@ -784,6 +856,77 @@ mod tests {
             .is_ok()
         );
         assert!(home_chart(&euclidean, &rotated, cartesian, &vertices).is_err());
+    }
+
+    /// A mesh file's triangles are grouped by home chart like configured triangles: on the
+    /// 3-sphere the automatic charts split it into a north and a south mesh.
+    #[test]
+    fn mesh_files_build_and_split_by_home_chart() {
+        use crate::cli::cli::App;
+        use crate::geometry::spacetimes::hypersphere::HyperSphere;
+        use clap::Parser;
+        let path = std::env::temp_dir().join(format!("s3-mesh-{}.obj", std::process::id()));
+        std::fs::write(
+            &path,
+            "v 0.1 0 0\nv 0 0.1 0\nv 0 0 0.1\nv 3 0 0\nv 0 3 0\nv 0 0 3\n\
+             vt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\nf 4/1 5/2 6/3\n",
+        )
+        .unwrap();
+        let scene = |path: &str| -> RenderConfig {
+            toml::from_str(&format!(
+                "celestial_temperature = 0.0\n\
+                 [celestial_texture.BlackBody]\n\
+                 beaming_exponent = 0.0\n\
+                 [geometry_type.HyperSphere]\n\
+                 radius = 1.0\n\
+                 [[objects]]\n\
+                 [objects.TriangleMesh]\n\
+                 path = {path:?}\n\
+                 temperature = 0.0\n\
+                 [objects.TriangleMesh.texture.Checker]\n\
+                 beaming_exponent = 0.0\n\
+                 width = 1.0\n\
+                 height = 1.0\n\
+                 color1 = [255, 255, 255]\n\
+                 color2 = [0, 0, 0]\n"
+            ))
+            .unwrap()
+        };
+        let geometry = HyperSphere { radius: 1.0 };
+        let camera = Point::new(0.0, 0.0, 0.0, 0.0, StereographicChart::WithNorthPole);
+        let velocity = crate::geometry::geometry::SupportQuantities::get_stationary_velocity_at(
+            &geometry, &camera,
+        );
+        let opts = App::try_parse_from(["gr_raytracer", "--width=4", "--height=4", "render"])
+            .unwrap()
+            .global_opts;
+        let config = scene(path.to_str().unwrap());
+        assert!(create_scene(&geometry, camera, velocity, opts.clone(), config).is_ok());
+
+        let mut configured = ConfiguredTriangles::new();
+        let texture = TextureConfig::default();
+        for triangle in obj::load(path.to_str().unwrap()).unwrap() {
+            let triangle = triangle_from_config(
+                &geometry,
+                camera.chart,
+                triangle.vertices,
+                triangle.uvs,
+                &HomeChartConfig::Automatic,
+            )
+            .unwrap();
+            configured.push(triangle, DEFAULT_FLATNESS_TOLERANCE, &texture, 0.0);
+        }
+        let meshes = configured.into_meshes();
+        assert_eq!(meshes.len(), 2);
+        assert_eq!(meshes[0].0.home_chart, StereographicChart::WithNorthPole);
+        assert_eq!(meshes[1].0.home_chart, StereographicChart::WithSouthPole);
+        std::fs::remove_file(&path).unwrap();
+
+        let missing = create_scene(&geometry, camera, velocity, opts, scene("no/such/mesh.obj"));
+        let Err(RaytracerError::InvalidConfiguration(message)) = missing else {
+            panic!("a missing mesh file must fail the scene");
+        };
+        assert!(message.contains("no/such/mesh.obj"), "{message}");
     }
 
     /// The example scene builds: its triangles get their home charts and textures.
