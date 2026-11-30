@@ -17,3 +17,15 @@ uv run --group gaia scripts/gaia/download.py download --max-magnitude 12 --outpu
 See `scripts/gaia/README.md` for options and the output schema. The renderer
 loads this Parquet file directly through the `[star_catalog]` scene config;
 there is no separate binary-conversion step.
+
+## 600-cell mesh
+
+`scripts/meshes/generate_600_cell.py` writes the triangle mesh of the 600-cell
+on the 3-sphere here (~35 MB), for `scene-definitions/s3-600-cell.toml`:
+
+```sh
+uv run scripts/meshes/generate_600_cell.py
+```
+
+It also rewrites the committed wireframe texture
+`resources/600-cell-wireframe.png`.
