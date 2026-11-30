@@ -3,6 +3,7 @@ use crate::configuration::{HomeChartConfig, RenderConfig, TextureConfig};
 use crate::geometry::atlases::Atlas;
 use crate::geometry::atlases::kerr::KerrChart;
 use crate::geometry::atlases::spherical::SphericalChart;
+use crate::geometry::atlases::stereographic::StereographicChart;
 use crate::geometry::coordinates::boyer_lindquist::BoyerLindquistData;
 use crate::geometry::coordinates::cartesian::CartesianChart;
 use crate::geometry::coordinates::chart::GeometryChart;
@@ -201,6 +202,12 @@ impl NamedChart for SphericalChart {
             }
             _ => None,
         }
+    }
+}
+
+impl NamedChart for StereographicChart {
+    fn named(_config: &HomeChartConfig, _reference: Self) -> Option<Self> {
+        None
     }
 }
 

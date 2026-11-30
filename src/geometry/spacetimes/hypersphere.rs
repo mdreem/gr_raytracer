@@ -134,15 +134,15 @@ impl Geometry for HyperSphere {
     }
 
     /// Light travels along great circles, so a ray that hits nothing within one full circuit
-    /// never will. Camera rays have dt/dlambda = -1 and unit proper spatial speed, so -t is the
-    /// distance traveled.
+    /// never will. The metric is static with g_tt = 1, so |t| is the distance traveled, whatever
+    /// the normalisation: camera rays run backwards in time, `render-ray-at` rays forwards.
     fn closed_orbit(
         &self,
         position: &Point<StereographicChart>,
         step_index: usize,
         max_steps: usize,
     ) -> bool {
-        -position[0] >= 2.0 * PI * self.radius || step_index == max_steps - 1
+        position[0].abs() >= 2.0 * PI * self.radius || step_index == max_steps - 1
     }
 
     fn get_geodesic_solver(

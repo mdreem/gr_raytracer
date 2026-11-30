@@ -256,11 +256,18 @@ pub enum GeometryType {
         a: f64,
         horizon_epsilon: f64,
     },
+    /// The static closed universe R x S^3 of radius `radius`. The Cartesian view (camera
+    /// position, triangle vertices) is the north stereographic chart in units of the radius:
+    /// the origin is the north pole, the unit sphere the equator, the south pole at infinity.
+    HyperSphere {
+        radius: f64,
+    },
 }
 
 use crate::geometry::geometry::RenderableGeometry;
 use crate::geometry::spacetimes::euclidean::EuclideanSpace;
 use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
+use crate::geometry::spacetimes::hypersphere::HyperSphere;
 use crate::geometry::spacetimes::kerr::Kerr;
 use crate::geometry::spacetimes::kerr_bl::KerrBL;
 use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
@@ -284,6 +291,7 @@ impl GeometryType {
                 a,
                 horizon_epsilon,
             } => Box::new(KerrBL::new(*radius, *a, *horizon_epsilon)),
+            GeometryType::HyperSphere { radius } => Box::new(HyperSphere { radius: *radius }),
         }
     }
 }
