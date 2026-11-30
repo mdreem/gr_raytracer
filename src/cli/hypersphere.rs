@@ -9,8 +9,9 @@ use crate::geometry::atlases::stereographic::StereographicChart;
 use crate::geometry::coordinates::cartesian::CartesianChart;
 use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
-use crate::geometry::geometry::{InnerProduct, RenderableGeometry};
+use crate::geometry::geometry::{Geometry, RenderableGeometry};
 use crate::geometry::point::Point;
+use crate::geometry::quotient::QuotientSpace;
 use crate::geometry::spacetimes::hypersphere::HyperSphere;
 use crate::rendering::error::RaytracerError;
 use crate::rendering::light::color::ToneMappingMethod;
@@ -32,12 +33,12 @@ fn from_cartesian_view(position: &Point<CartesianChart>) -> Point<StereographicC
     ))
 }
 
-fn create_scene_internal<'a>(
-    geometry: &'a HyperSphere,
+fn create_scene_internal<'a, G: Geometry<Chart = StereographicChart>>(
+    geometry: &'a G,
     opts: GlobalOpts,
     config: &RenderConfig,
     camera_position: Point<CartesianChart>,
-) -> Result<Scene<'a, HyperSphere>, RaytracerError> {
+) -> Result<Scene<'a, G>, RaytracerError> {
     let camera_position = from_cartesian_view(&camera_position);
     let momentum = resolve_camera_velocity(geometry, &camera_position, &config.camera_velocity)?;
     assert_future_directed(
@@ -61,21 +62,13 @@ impl RenderableGeometry for HyperSphere {
         to_row: Option<u32>,
         to_col: Option<u32>,
     ) -> Result<crate::cli::shared::RenderReport, RaytracerError> {
-        let tone_mapping = opts.tone_mapping;
-        let exposure = opts.exposure;
-        let verify_accuracy = opts.verify_accuracy;
-        let scene = create_scene_internal(self, opts, &config, camera_position)?;
-
-        render(
-            scene,
+        render_spherical(
+            self,
+            opts,
+            config,
+            camera_position,
             filename,
-            tone_mapping,
-            exposure,
-            verify_accuracy,
-            from_row,
-            from_col,
-            to_row,
-            to_col,
+            [from_row, from_col, to_row, to_col],
         )
     }
 
@@ -88,13 +81,7 @@ impl RenderableGeometry for HyperSphere {
         camera_position: Point<CartesianChart>,
         write: &mut dyn Write,
     ) -> Result<(), RaytracerError> {
-        let scene = create_scene_internal(self, opts, &config, camera_position)?;
-
-        let raytracer = raytracer::Raytracer::new(scene, ToneMappingMethod::default(), 1.0);
-        let (integrated_ray, stop_reason) = raytracer.integrate_ray_at_point(row, col)?;
-        info!("Stop reason: {:?}", stop_reason);
-        integrated_ray.save(write)?;
-        Ok(())
+        render_spherical_ray(self, row, col, opts, config, camera_position, write)
     }
 
     /// `direction` is a spatial direction in the Cartesian view, the north chart's coordinate
@@ -106,27 +93,130 @@ impl RenderableGeometry for HyperSphere {
         opts: GlobalOpts,
         write: &mut dyn Write,
     ) -> Result<(), RaytracerError> {
-        let north = StereographicChart::WithNorthPole;
-        let at = StereographicChart::point_from_cartesian(north, &position);
-        let spatial = FourVector::new(0.0, direction[1], direction[2], direction[3], at);
-        let norm = (-self.inner_product(&at, &spatial, &spatial)).sqrt();
-        if !(norm.is_finite() && norm > 0.0) {
-            return Err(RaytracerError::InvalidConfiguration(
-                "render_ray_at direction must have a non-zero finite spatial part.".to_string(),
-            ));
-        }
-        let momentum = FourVector::new(norm, direction[1], direction[2], direction[3], at);
-        let position = from_cartesian_view(&position);
-        let momentum = north.transition_four_vector(&momentum, position.chart);
-        assert_future_directed(
-            "HyperSphere render_ray_at momentum",
-            self,
-            &position,
-            &momentum,
-        )?;
-
-        integrate_and_save_ray(self, position, momentum, opts, write)
+        render_spherical_ray_at(self, position, direction, opts, write)
     }
+}
+
+/// A spherical closed universe renders like the 3-sphere, from a camera inside the domain.
+impl RenderableGeometry for QuotientSpace<HyperSphere> {
+    fn render(
+        &self,
+        opts: GlobalOpts,
+        config: RenderConfig,
+        camera_position: Point<CartesianChart>,
+        filename: String,
+        from_row: Option<u32>,
+        from_col: Option<u32>,
+        to_row: Option<u32>,
+        to_col: Option<u32>,
+    ) -> Result<crate::cli::shared::RenderReport, RaytracerError> {
+        self.check_inside("camera position", &from_cartesian_view(&camera_position))?;
+        render_spherical(
+            self,
+            opts,
+            config,
+            camera_position,
+            filename,
+            [from_row, from_col, to_row, to_col],
+        )
+    }
+
+    fn render_ray(
+        &self,
+        row: i64,
+        col: i64,
+        opts: GlobalOpts,
+        config: RenderConfig,
+        camera_position: Point<CartesianChart>,
+        write: &mut dyn Write,
+    ) -> Result<(), RaytracerError> {
+        self.check_inside("camera position", &from_cartesian_view(&camera_position))?;
+        render_spherical_ray(self, row, col, opts, config, camera_position, write)
+    }
+
+    fn render_ray_at(
+        &self,
+        position: Point<CartesianChart>,
+        direction: FourVector<CartesianChart>,
+        opts: GlobalOpts,
+        write: &mut dyn Write,
+    ) -> Result<(), RaytracerError> {
+        self.check_inside("render_ray_at position", &from_cartesian_view(&position))?;
+        render_spherical_ray_at(self, position, direction, opts, write)
+    }
+}
+
+fn render_spherical<G: Geometry<Chart = StereographicChart>>(
+    geometry: &G,
+    opts: GlobalOpts,
+    config: RenderConfig,
+    camera_position: Point<CartesianChart>,
+    filename: String,
+    [from_row, from_col, to_row, to_col]: [Option<u32>; 4],
+) -> Result<crate::cli::shared::RenderReport, RaytracerError> {
+    let tone_mapping = opts.tone_mapping;
+    let exposure = opts.exposure;
+    let verify_accuracy = opts.verify_accuracy;
+    let scene = create_scene_internal(geometry, opts, &config, camera_position)?;
+
+    render(
+        scene,
+        filename,
+        tone_mapping,
+        exposure,
+        verify_accuracy,
+        from_row,
+        from_col,
+        to_row,
+        to_col,
+    )
+}
+
+fn render_spherical_ray<G: Geometry<Chart = StereographicChart>>(
+    geometry: &G,
+    row: i64,
+    col: i64,
+    opts: GlobalOpts,
+    config: RenderConfig,
+    camera_position: Point<CartesianChart>,
+    write: &mut dyn Write,
+) -> Result<(), RaytracerError> {
+    let scene = create_scene_internal(geometry, opts, &config, camera_position)?;
+
+    let raytracer = raytracer::Raytracer::new(scene, ToneMappingMethod::default(), 1.0);
+    let (integrated_ray, stop_reason) = raytracer.integrate_ray_at_point(row, col)?;
+    info!("Stop reason: {:?}", stop_reason);
+    integrated_ray.save(write)?;
+    Ok(())
+}
+
+fn render_spherical_ray_at<G: Geometry<Chart = StereographicChart>>(
+    geometry: &G,
+    position: Point<CartesianChart>,
+    direction: FourVector<CartesianChart>,
+    opts: GlobalOpts,
+    write: &mut dyn Write,
+) -> Result<(), RaytracerError> {
+    let north = StereographicChart::WithNorthPole;
+    let at = StereographicChart::point_from_cartesian(north, &position);
+    let spatial = FourVector::new(0.0, direction[1], direction[2], direction[3], at);
+    let norm = (-geometry.inner_product(&at, &spatial, &spatial)).sqrt();
+    if !(norm.is_finite() && norm > 0.0) {
+        return Err(RaytracerError::InvalidConfiguration(
+            "render_ray_at direction must have a non-zero finite spatial part.".to_string(),
+        ));
+    }
+    let momentum = FourVector::new(norm, direction[1], direction[2], direction[3], at);
+    let position = from_cartesian_view(&position);
+    let momentum = north.transition_four_vector(&momentum, position.chart);
+    assert_future_directed(
+        "HyperSphere render_ray_at momentum",
+        geometry,
+        &position,
+        &momentum,
+    )?;
+
+    integrate_and_save_ray(geometry, position, momentum, opts, write)
 }
 
 #[cfg(test)]

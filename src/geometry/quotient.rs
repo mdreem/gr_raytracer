@@ -35,9 +35,9 @@ use crate::rendering::light::temperature::TemperatureComputer;
 use nalgebra::{Matrix4, Vector4};
 
 /// Most walls a single step may cross: three where a step passes near a vertex of a polyhedron
-/// with three faces at each vertex (cube, dodecahedron), and steps are much shorter than the
-/// domain.
-pub const MAX_WALLS: usize = 4;
+/// with three faces at each vertex (cube, dodecahedron), more only where steps are as long as
+/// the domain is wide; integration fails beyond this.
+pub const MAX_WALLS: usize = 6;
 
 /// The faces of the fundamental domain a step left through, in order, before its end was
 /// mapped back into the domain by their pairings. Empty for steps that stayed inside and in
@@ -235,7 +235,9 @@ pub trait Quotient<C: GeometryChart>: Sync {
     /// passes through: first in the copy `start` is in, ending outside it, then in each copy
     /// beyond the next wall, last in the copy `end` is in. Every part of the step lies in one
     /// of these copies, so objects inside the domain hit by the step are hit by one of these
-    /// pairs. Both ends must be in the same chart.
+    /// pairs. Both ends must be in the same chart; each copy is carried into the chart of the
+    /// atlas best suited at its end, since an isometry can take a point close to the point at
+    /// infinity of the chart it is in.
     fn copies(&self, start: &Step<C>, end: &Step<C>) -> Vec<(Step<C>, Step<C>)> {
         let domain = self.domain();
         let faces: Vec<usize> = end.walls.faces().collect();
@@ -256,7 +258,9 @@ pub trait Quotient<C: GeometryChart>: Sync {
         starts
             .into_iter()
             .zip(ends)
-            .map(|(mut start, mut end)| {
+            .map(|(start, end)| {
+                let chart = end.x.chart.best_chart(&end.x);
+                let (mut start, mut end) = (start.in_chart(chart), end.in_chart(chart));
                 start.walls = Walls::NONE;
                 end.walls = Walls::NONE;
                 (start, end)

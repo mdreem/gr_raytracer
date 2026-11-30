@@ -10,3 +10,4 @@ pub mod hypersphere;
 pub mod kerr;
 pub mod kerr_bl;
 pub mod schwarzschild;
+pub mod spherical_quotient;
