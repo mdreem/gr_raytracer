@@ -216,13 +216,13 @@ impl<C: GeometryChart> Triangle<C> {
         if !self.bounds.overlaps(&curve.hull_turned(turns)) {
             return None;
         }
-        self.hit_turned(curve, turns)
+        self.hit_turned(curve, turns, f64::NEG_INFINITY)
     }
 
     /// `hit` without the bounding box test: the reference for culling.
     #[cfg(test)]
     pub(crate) fn hit_without_culling(&self, curve: &HomeCurve) -> Option<TriangleHit> {
-        self.hit_turned(curve, self.curve_turns(curve))
+        self.hit_turned(curve, self.curve_turns(curve), f64::NEG_INFINITY)
     }
 
     fn curve_turns(&self, curve: &HomeCurve) -> f64 {
@@ -231,8 +231,8 @@ impl<C: GeometryChart> Triangle<C> {
     }
 
     /// Substitute the curve, shifted by `turns` in azimuth, into the triangle's plane: the
-    /// smallest root in [0, 1) with barycentric coordinates inside is the hit.
-    fn hit_turned(&self, curve: &HomeCurve, turns: f64) -> Option<TriangleHit> {
+    /// smallest root in [0, 1) beyond `after` with barycentric coordinates inside is the hit.
+    fn hit_turned(&self, curve: &HomeCurve, turns: f64, after: f64) -> Option<TriangleHit> {
         let spatial = |v: &Vector4<f64>| Vector3::new(v[1], v[2], v[3]);
         let coefficients = curve.coefficients_turned(turns);
         let [c0, c1, c2, c3] = &coefficients;
@@ -250,7 +250,10 @@ impl<C: GeometryChart> Triangle<C> {
             return None;
         }
 
-        for &s in cubic_roots_in_unit_interval(plane).iter() {
+        for &s in cubic_roots_in_unit_interval(plane)
+            .iter()
+            .filter(|&&s| s > after)
+        {
             let [c0, c1, c2, c3] = &coefficients;
             let q = c0 + s * (c1 + s * (c2 + s * c3));
             let (u, v) = self.barycentric(&spatial(&q));
@@ -551,15 +554,26 @@ impl<C: GeometryChart> TriangleMesh<C> {
             .is_disjoint_from(&self.view_radius)
     }
 
-    /// The nearest hit of `curve` and the index of the triangle hit. Only triangles whose
-    /// bounding box overlaps the curve's hull are solved for, found through the hierarchy.
+    /// The nearest hit of `curve` and the index of the triangle hit.
+    #[cfg(test)]
+    pub(crate) fn nearest_hit(&self, curve: &HomeCurve) -> Option<(usize, TriangleHit)> {
+        self.nearest_hit_after(curve, f64::NEG_INFINITY)
+    }
+
+    /// The nearest hit of `curve` beyond the segment parameter `after` and the index of the
+    /// triangle hit. Only triangles whose bounding box overlaps the curve's hull are solved for,
+    /// found through the hierarchy.
     ///
     /// Each triangle sees the curve shifted by the whole turns that bring its start next to the
     /// triangle's centroid (see `Triangle::hit`). Curve start and centroids lie in [-pi, pi], so
     /// those are -1, 0 or 1 turns: query with the hull shifted by each, and solve a triangle
     /// only in the query of its own shift. That is exactly the set of triangles `Triangle::hit`
     /// does not cull.
-    pub(crate) fn nearest_hit(&self, curve: &HomeCurve) -> Option<(usize, TriangleHit)> {
+    pub(crate) fn nearest_hit_after(
+        &self,
+        curve: &HomeCurve,
+        after: f64,
+    ) -> Option<(usize, TriangleHit)> {
         let turns: &[f64] = if curve.azimuth.is_some() {
             &[-1.0, 0.0, 1.0]
         } else {
@@ -573,7 +587,7 @@ impl<C: GeometryChart> TriangleMesh<C> {
                 if triangle.curve_turns(curve) != turn {
                     return;
                 }
-                if let Some(hit) = triangle.hit_turned(curve, turn) {
+                if let Some(hit) = triangle.hit_turned(curve, turn, after) {
                     best = nearest([(i, hit)].into_iter().chain(best));
                 }
             });
@@ -616,7 +630,16 @@ impl<C: GeometryChart> Hittable<C> for TriangleMesh<C> {
     fn intersects(
         &self,
         segment: &Segment<C>,
+        geometry: &dyn Geometry<Chart = C>,
+    ) -> Option<Intersection<C>> {
+        self.intersects_after(segment, geometry, f64::NEG_INFINITY)
+    }
+
+    fn intersects_after(
+        &self,
+        segment: &Segment<C>,
         _geometry: &dyn Geometry<Chart = C>,
+        after: f64,
     ) -> Option<Intersection<C>> {
         if self.misses_view_radius(segment) {
             return None;
@@ -625,7 +648,8 @@ impl<C: GeometryChart> Hittable<C> for TriangleMesh<C> {
         if !chart.carries_segment(&segment.start.x, &segment.end.x, self.home_chart) {
             return None;
         }
-        let (i, hit) = self.nearest_hit(&HomeCurve::new(segment, self.home_chart))?;
+        let curve = HomeCurve::new(segment, self.home_chart);
+        let (i, hit) = self.nearest_hit_after(&curve, after)?;
         Some(self.triangles[i].intersection(&hit))
     }
 
