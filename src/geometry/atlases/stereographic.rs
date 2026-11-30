@@ -64,6 +64,31 @@ impl Atlas for StereographicChart {
         )
     }
 
+    /// The inversion sends this chart's origin to infinity in the other chart. A step passing
+    /// close to it becomes a wide arc out there, which the Hermite cubic through the
+    /// transitioned ends does not follow: for a step straddling the origin it runs back through
+    /// the other chart's origin. Carry a step only if its chord keeps a distance from the origin
+    /// of more than its length, so that it turns by less than about 106 degrees in the other
+    /// chart.
+    ///
+    /// Triangles in their automatic home chart lie within the unit sphere of it, at |u| >= 1 in
+    /// this one, so only steps longer than about the radius near them are skipped; steps are
+    /// capped at an affine length of 1, a distance of 1 for camera rays.
+    fn carries_segment(&self, start: &Point<Self>, end: &Point<Self>, to: Self) -> bool {
+        if start.chart == to {
+            return true;
+        }
+        let a = Vector3::new(start[1], start[2], start[3]);
+        let chord = Vector3::new(end[1], end[2], end[3]) - a;
+        let length_squared = chord.norm_squared();
+        let along = if length_squared > 0.0 {
+            (-a.dot(&chord) / length_squared).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (a + along * chord).norm_squared() > length_squared
+    }
+
     fn transition_four_vector(&self, vector: &FourVector<Self>, to: Self) -> FourVector<Self> {
         if vector.at.chart == to {
             return *vector;

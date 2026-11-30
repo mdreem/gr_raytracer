@@ -11,7 +11,7 @@ use crate::rendering::error::RaytracerError;
 use crate::rendering::integration::runge_kutta::OdeFunction;
 use crate::rendering::integration::state::EquationOfMotionState;
 use crate::rendering::light::temperature::{ConstantTemperatureComputer, TemperatureComputer};
-use nalgebra::{Const, Matrix4, OVector, Vector3};
+use nalgebra::{Const, Matrix4, OVector, Vector3, Vector4};
 use std::f64::consts::PI;
 
 /// The static universe R x S^3 in dimensionless stereographic coordinates u,
@@ -28,6 +28,19 @@ pub struct HyperSphere {
 fn conformal_factor(position: &Point<StereographicChart>) -> f64 {
     let u_sq = position[1].powi(2) + position[2].powi(2) + position[3].powi(2);
     2.0 / (1.0 + u_sq)
+}
+
+/// The point of the unit 3-sphere in R^4 at `position`, (X_0, X_1, X_2, X_3) with the north pole
+/// at X_0 = 1: u = (X_1, X_2, X_3) / (1 + X_0) in the north chart, / (1 - X_0) in the south chart.
+pub fn unit_embedding(position: &Point<StereographicChart>) -> Vector4<f64> {
+    let u = Vector3::new(position[1], position[2], position[3]);
+    let d = 1.0 + u.norm_squared();
+    let x0 = (1.0 - u.norm_squared()) / d;
+    let x0 = match position.chart {
+        StereographicChart::WithNorthPole => x0,
+        StereographicChart::WithSouthPole => -x0,
+    };
+    Vector4::new(x0, 2.0 * u[0] / d, 2.0 * u[1] / d, 2.0 * u[2] / d)
 }
 
 struct HyperSphereSolver {
@@ -165,6 +178,13 @@ impl Geometry for HyperSphere {
         }
     }
 
+    fn unit_three_sphere_embedding(
+        &self,
+        position: &Point<StereographicChart>,
+    ) -> Option<Vector4<f64>> {
+        Some(unit_embedding(position))
+    }
+
     fn get_constants_of_motion(
         &self,
         _position: &Point<StereographicChart>,
@@ -235,19 +255,13 @@ mod tests {
     use crate::geometry::atlases::Atlas;
     use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
     use crate::rendering::ray::Ray;
-    use nalgebra::Vector4;
 
     const RADIUS: f64 = 2.0;
     const NORTH: StereographicChart = StereographicChart::WithNorthPole;
     const SOUTH: StereographicChart = StereographicChart::WithSouthPole;
 
-    /// Unit embedding in R^4, (X_0, X_spatial), with the north pole at X_0 = 1.
     fn embedding(p: &Point<StereographicChart>) -> Vector4<f64> {
-        let u = Vector3::new(p[1], p[2], p[3]);
-        let d = 1.0 + u.norm_squared();
-        let x0 = (1.0 - u.norm_squared()) / d;
-        let x0 = if p.chart == NORTH { x0 } else { -x0 };
-        Vector4::new(x0, 2.0 * u[0] / d, 2.0 * u[1] / d, 2.0 * u[2] / d)
+        unit_embedding(p)
     }
 
     /// A camera-like ray in the north chart: p^t = -1 and unit proper spatial speed along

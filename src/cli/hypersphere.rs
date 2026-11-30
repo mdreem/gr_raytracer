@@ -133,20 +133,13 @@ impl RenderableGeometry for HyperSphere {
 mod tests {
     use super::*;
     use crate::cli::cli::App;
+    use crate::geometry::spacetimes::hypersphere::unit_embedding;
     use crate::rendering::integration::integrator::StopReason;
     use clap::Parser;
     use nalgebra::Vector4;
     use std::f64::consts::PI;
 
     const RADIUS: f64 = 1.5;
-
-    /// Unit embedding in R^4 of a point given in any chart.
-    fn embedding(point: &Point<StereographicChart>) -> Vector4<f64> {
-        let u = point.get_spatial_vector_cartesian();
-        let d = 1.0 + u.norm_squared();
-        let w = (1.0 - u.norm_squared()) / d;
-        Vector4::new(w, 2.0 * u[0] / d, 2.0 * u[1] / d, 2.0 * u[2] / d)
-    }
 
     fn scene_config() -> RenderConfig {
         toml::from_str(&format!(
@@ -176,11 +169,11 @@ mod tests {
         assert_eq!(south.chart, StereographicChart::WithSouthPole);
         assert!((south.to_cartesian().vector - far.vector).norm() < 1e-12);
         // The north pole is the origin of the view, the equator the unit sphere.
-        let pole = embedding(&from_cartesian_view(&Point::new_cartesian(
+        let pole = unit_embedding(&from_cartesian_view(&Point::new_cartesian(
             0.0, 0.0, 0.0, 0.0,
         )));
         assert!((pole - Vector4::new(1.0, 0.0, 0.0, 0.0)).norm() < 1e-15);
-        let equator = embedding(&from_cartesian_view(&Point::new_cartesian(
+        let equator = unit_embedding(&from_cartesian_view(&Point::new_cartesian(
             0.0, 0.0, 1.0, 0.0,
         )));
         assert!((equator - Vector4::new(0.0, 0.0, 1.0, 0.0)).norm() < 1e-15);
@@ -217,8 +210,8 @@ mod tests {
             let last = steps.steps.last().unwrap();
             let overshoot = -last.x[0] / RADIUS - 2.0 * PI;
             assert!((0.0..0.5).contains(&overshoot));
-            let start = embedding(&ray.position);
-            let distance = (embedding(&last.x) - start).norm();
+            let start = unit_embedding(&ray.position);
+            let distance = (unit_embedding(&last.x) - start).norm();
             assert!(
                 (distance - 2.0 * (overshoot / 2.0).sin()).abs() < 1e-6,
                 "{camera:?}: {distance} after overshooting by {overshoot}"

@@ -621,6 +621,10 @@ impl<C: GeometryChart> Hittable<C> for TriangleMesh<C> {
         if self.misses_view_radius(segment) {
             return None;
         }
+        let chart = segment.chart();
+        if !chart.carries_segment(&segment.start.x, &segment.end.x, self.home_chart) {
+            return None;
+        }
         let (i, hit) = self.nearest_hit(&HomeCurve::new(segment, self.home_chart))?;
         Some(self.triangles[i].intersection(&hit))
     }
@@ -1876,6 +1880,94 @@ mod tests {
                 difference < 2e-5,
                 "Kerr-Schild and Boyer-Lindquist differ by {difference:e}"
             );
+        }
+    }
+
+    /// A ray from the north pole of a 3-sphere along z runs through the south pole and back. It
+    /// crosses a triangle in the north chart and one in the south chart once each, at the
+    /// distances of their great-circle positions, and nothing else: in particular not the north
+    /// triangle again when the steps straddling the south pole are carried into the north chart,
+    /// where their cubics pass through its origin.
+    #[test]
+    fn rays_on_the_three_sphere_hit_triangles_in_both_charts_exactly_once() {
+        use crate::geometry::atlases::stereographic::StereographicChart::{
+            WithNorthPole, WithSouthPole,
+        };
+        use crate::geometry::spacetimes::hypersphere::HyperSphere;
+        use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
+        use crate::rendering::ray::Ray;
+
+        let radius = 1.0;
+        let geometry = HyperSphere { radius };
+        // Triangles across the z-axis at u_z = 0.5 in the north chart and u_z = 1 / 3 in the
+        // south chart, which is u_z = 3 in the north chart.
+        let across = |chart, z: f64| {
+            mesh(triangle_with_vertices(
+                [(0.3, 0.0), (-0.2, 0.25), (-0.2, -0.25)]
+                    .map(|(x, y)| Point::new(0.0, x * z, y * z, z, chart)),
+            ))
+        };
+        let north = across(WithNorthPole, 0.5);
+        let south = across(WithSouthPole, 1.0 / 3.0);
+
+        let camera = Point::new(0.0, 0.0, 0.0, 0.0, WithNorthPole);
+        let ray = Ray::new(
+            0,
+            0,
+            camera,
+            FourVector::new(-1.0, 0.0, 0.0, 0.5 / radius, camera),
+        );
+        let integrator = Integrator::new(
+            &geometry,
+            IntegrationConfiguration::new(10_000, 1e9, 0.01, 1e-9),
+        );
+        let (steps, _) = integrator.integrate(&ray).unwrap();
+        assert!(steps.steps.iter().any(|step| step.x.chart == WithSouthPole));
+
+        let mut hits = Vec::new();
+        for pair in steps.steps.windows(2) {
+            let start = pair[0].in_chart(pair[1].x.chart);
+            let segment = Segment::new(&start, &pair[1], &geometry);
+            for (name, mesh) in [("north", &north), ("south", &south)] {
+                if let Some(hit) = mesh.intersects(&segment, &geometry) {
+                    let t = start.x[0] + hit.s * (pair[1].x[0] - start.x[0]);
+                    hits.push((name, -t));
+                }
+            }
+        }
+        let expected = [
+            ("north", 2.0 * 0.5f64.atan() * radius),
+            ("south", 2.0 * 3.0f64.atan() * radius),
+        ];
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        for ((name, distance), (expected_name, expected_distance)) in hits.iter().zip(expected) {
+            assert_eq!(*name, expected_name);
+            assert!((distance - expected_distance).abs() < 1e-6, "{hits:?}");
+        }
+    }
+
+    #[test]
+    fn stereographic_steps_near_the_origin_are_not_carried_into_the_other_chart() {
+        use crate::geometry::atlases::Atlas;
+        use crate::geometry::atlases::stereographic::StereographicChart::{
+            WithNorthPole, WithSouthPole,
+        };
+        let p = |x, y, z| Point::new(0.0, x, y, z, WithSouthPole);
+        // Straddling the origin, starting at it, and passing it at less than the step length.
+        for (start, end) in [
+            (p(-0.02, 0.0, 0.0), p(0.02, 0.0, 0.0)),
+            (p(0.0, 0.0, 0.0), p(0.0, 0.01, 0.0)),
+            (p(-0.05, 0.03, 0.0), p(0.05, 0.03, 0.0)),
+        ] {
+            assert!(!WithSouthPole.carries_segment(&start, &end, WithNorthPole));
+            // Within the chart there is nothing to carry.
+            assert!(WithSouthPole.carries_segment(&start, &end, WithSouthPole));
+        }
+        for (start, end) in [
+            (p(-0.02, 0.05, 0.0), p(0.02, 0.05, 0.0)),
+            (p(0.5, 0.2, 0.1), p(0.6, 0.25, 0.1)),
+        ] {
+            assert!(WithSouthPole.carries_segment(&start, &end, WithNorthPole));
         }
     }
 }

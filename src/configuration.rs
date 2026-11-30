@@ -332,7 +332,9 @@ fn default_disc_flux_scale() -> f64 {
 #[derive(Deserialize, Serialize, Default, Debug, PartialEq, Clone)]
 pub enum HomeChartConfig {
     /// The chart the integrator uses at the triangle's centroid: the geometry's own chart, or for
-    /// rotated spherical atlases the rotation that keeps the triangle away from the poles.
+    /// rotated spherical atlases the rotation that keeps the triangle away from the poles. On the
+    /// 3-sphere the stereographic chart whose origin is nearer: north inside the unit sphere of
+    /// the Cartesian view (the equator), south outside.
     #[default]
     Automatic,
     Cartesian,
@@ -342,6 +344,10 @@ pub enum HomeChartConfig {
     },
     BoyerLindquist,
     KerrSchild,
+    /// Stereographic coordinates of the 3-sphere centred on the north pole, the Cartesian view.
+    StereographicNorth,
+    /// Stereographic coordinates centred on the south pole, the inversion of the north ones.
+    StereographicSouth,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
@@ -384,7 +390,8 @@ pub enum ObjectsConfig {
     ///
     /// Scene setup checks every triangle once and warns (never fails) when it deviates from
     /// the triangle flat in the Cartesian view by more than `flatness_tolerance` relative to its
-    /// distance from the origin (seams between triangles in different home charts open by about
+    /// distance from the origin (on the 3-sphere: from the geodesic triangle, relative to the
+    /// radius; seams between triangles in different home charts open by about
     /// that much), has a vertex near a pole of its home chart, spans more than pi/2 in azimuth,
     /// reaches inside the horizon or touches a naked singular disc.
     Triangle {

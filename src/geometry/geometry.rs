@@ -11,7 +11,7 @@ use crate::rendering::error::RaytracerError;
 use crate::rendering::integration::runge_kutta::OdeFunction;
 use crate::rendering::integration::state::EquationOfMotionState;
 use crate::rendering::light::temperature::TemperatureComputer;
-use nalgebra::{Const, Matrix4};
+use nalgebra::{Const, Matrix4, Vector4};
 use std::io::Write;
 
 pub trait GeodesicSolver: OdeFunction<Const<8>> {
@@ -164,6 +164,12 @@ pub trait Geometry: HasChart + InnerProduct + SupportQuantities + Signature + Sy
     /// Radius of a singular disc r = 0 in the plane z = 0 of the Cartesian view that no horizon
     /// hides (over-extremal Kerr); `None` where there is none.
     fn singular_disc_radius(&self) -> Option<f64> {
+        None
+    }
+    /// Where space is a round 3-sphere (`HyperSphere`): the point of the unit 3-sphere in R^4
+    /// at `position`, with the north pole at (1, 0, 0, 0). Triangles are then checked against
+    /// geodesic triangles instead of the flat triangles of the Cartesian view. `None` elsewhere.
+    fn unit_three_sphere_embedding(&self, _position: &Point<Self::Chart>) -> Option<Vector4<f64>> {
         None
     }
     /// Return the invariants along a geodesic, e.g. E and L_z.

@@ -184,6 +184,11 @@ pub trait NamedChart: GeometryChart {
     /// The chart of this atlas that `config` names, if it has one. `reference` is any chart of
     /// the atlas and supplies its parameters, such as the spin.
     fn named(config: &HomeChartConfig, reference: Self) -> Option<Self>;
+    /// The home chart `Automatic` picks for a triangle with this centroid: by default the chart
+    /// the integrator uses there.
+    fn automatic<G: Geometry<Chart = Self>>(geometry: &G, centroid: &Point<Self>) -> Self {
+        geometry.integration_chart(centroid)
+    }
 }
 
 impl NamedChart for CartesianChart {
@@ -206,8 +211,23 @@ impl NamedChart for SphericalChart {
 }
 
 impl NamedChart for StereographicChart {
-    fn named(_config: &HomeChartConfig, _reference: Self) -> Option<Self> {
-        None
+    fn named(config: &HomeChartConfig, _reference: Self) -> Option<Self> {
+        match config {
+            HomeChartConfig::StereographicNorth => Some(StereographicChart::WithNorthPole),
+            HomeChartConfig::StereographicSouth => Some(StereographicChart::WithSouthPole),
+            _ => None,
+        }
+    }
+
+    /// The chart whose origin is nearer, so that the conformal factor is at least 1 over the
+    /// triangle and coordinate-flat triangles deviate least from geodesic ones. Unlike the
+    /// integrator's choice it does not depend on the chart the camera is in.
+    fn automatic<G: Geometry<Chart = Self>>(_geometry: &G, centroid: &Point<Self>) -> Self {
+        if centroid.get_spatial_vector_cartesian().norm_squared() <= 1.0 {
+            StereographicChart::WithNorthPole
+        } else {
+            StereographicChart::WithSouthPole
+        }
     }
 }
 
@@ -278,7 +298,7 @@ where
                 reference,
                 &Point::new_from_vector(centroid, CartesianChart::Cartesian),
             );
-            Ok(geometry.integration_chart(&centroid))
+            Ok(G::Chart::automatic(geometry, &centroid))
         }
         named => G::Chart::named(named, reference).ok_or_else(|| {
             RaytracerError::InvalidConfiguration(format!(
@@ -690,6 +710,49 @@ mod tests {
             &around(5.0, 0.0, 0.0),
         );
         assert_eq!(automatic.unwrap(), kerr.kerr_schild_chart());
+    }
+
+    /// On the 3-sphere the automatic home chart is the one whose origin is nearer the centroid,
+    /// whatever chart the camera is in; the stereographic charts can be named too.
+    #[test]
+    fn three_sphere_home_charts() {
+        use crate::geometry::spacetimes::hypersphere::HyperSphere;
+        use StereographicChart::{WithNorthPole, WithSouthPole};
+        let geometry = HyperSphere { radius: 2.0 };
+        let chart = |config, reference, vertices| {
+            home_chart(&geometry, config, reference, &vertices).unwrap()
+        };
+        for reference in [WithNorthPole, WithSouthPole] {
+            let automatic = &HomeChartConfig::Automatic;
+            assert_eq!(
+                chart(automatic, reference, around(0.5, 0.3, 0.2)),
+                WithNorthPole
+            );
+            assert_eq!(
+                chart(automatic, reference, around(0.9, 0.4, 0.2)),
+                WithSouthPole
+            );
+            assert_eq!(
+                chart(automatic, reference, around(5.0, -1.0, 0.2)),
+                WithSouthPole
+            );
+            let north = &HomeChartConfig::StereographicNorth;
+            let south = &HomeChartConfig::StereographicSouth;
+            assert_eq!(
+                chart(north, reference, around(5.0, 0.0, 0.0)),
+                WithNorthPole
+            );
+            assert_eq!(
+                chart(south, reference, around(0.1, 0.0, 0.0)),
+                WithSouthPole
+            );
+        }
+        let kerr = Kerr::new(1.0, 0.5, 1e-4);
+        let stereographic = HomeChartConfig::StereographicNorth;
+        let vertices = around(5.0, 0.0, 0.0);
+        assert!(home_chart(&kerr, &stereographic, kerr.kerr_schild_chart(), &vertices).is_err());
+        let spherical = HomeChartConfig::Spherical { rotation: 0.0 };
+        assert!(home_chart(&geometry, &spherical, WithNorthPole, &vertices).is_err());
     }
 
     #[test]
