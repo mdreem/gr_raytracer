@@ -967,6 +967,47 @@ mod tests {
         assert!(scene.is_ok());
     }
 
+    /// The self-portrait scene builds from its committed meshes, and every triangle passes the
+    /// checks: small triangles near the north pole are close to geodesic.
+    #[test]
+    fn the_self_portrait_scene_builds_and_validates_cleanly() {
+        use crate::cli::cli::App;
+        use crate::geometry::spacetimes::hypersphere::HyperSphere;
+        use clap::Parser;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scene-definitions/s3-self-portrait.toml"
+        );
+        let config: RenderConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let geometry = HyperSphere { radius: 1.0 };
+        let camera = Point::new(0.0, 0.0, 0.0, 0.0, StereographicChart::WithNorthPole);
+        let mut triangles = Vec::new();
+        for object in &config.objects {
+            let configuration::ObjectsConfig::TriangleMesh {
+                path, home_chart, ..
+            } = object
+            else {
+                panic!("expected only meshes");
+            };
+            for t in obj::load(path).unwrap() {
+                let triangle =
+                    triangle_from_config(&geometry, camera.chart, t.vertices, t.uvs, home_chart)
+                        .unwrap();
+                assert_eq!(triangle.home_chart(), StereographicChart::WithNorthPole);
+                triangles.push((triangle, DEFAULT_FLATNESS_TOLERANCE));
+            }
+        }
+        let validation = triangle_validation::validate(&geometry, &triangles);
+        assert!(!validation.has_warnings(), "{validation:?}");
+
+        let velocity =
+            resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+        let opts = App::try_parse_from(["gr_raytracer", "render"])
+            .unwrap()
+            .global_opts;
+        assert!(create_scene(&geometry, camera, velocity, opts, config).is_ok());
+    }
+
     /// The example scene builds: its triangles get their home charts and textures.
     #[test]
     fn the_triangle_example_scene_builds() {
