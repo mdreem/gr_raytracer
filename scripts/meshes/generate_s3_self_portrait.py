@@ -3,98 +3,51 @@
 # requires-python = ">=3.10"
 # dependencies = ["numpy", "pillow"]
 # ///
-"""Build the meshes and textures of the 3-sphere self-portrait: a figure on a
-small planet, the camera at the eye inside an open helmet-like head.
+"""Place the self-portrait character on a small planet in each of the renderer's closed (and
+open) universes, and draw the textures.
 
-Optics. On the 3-sphere every geodesic from the eye returns to the eye after
-2 pi R, arriving from behind with its original direction. A ray leaving in
-direction d therefore shows, unless it hits something on the way out, what
-lies at -d just behind the eye: the image is the point reflection of the
-surroundings, everything behind the eye seen upside down and mirrored. Looking
-ahead, rays leave through the head's front opening and come back to hit the
-back of the head, crown at the bottom of the frame. Rays that rise more than
-the planet's dip angle delta (cos delta = sin rho / sin(rho + H) for planet
-radius rho and eye height H, both in units of R) come back from below and hit
-the planet, whose far side then fills the top of the frame; rays that fall
-more than delta hit the ground ahead. The shoulders only show where a ray's
-return leg reaches them while still too shallow to hit the planet behind them,
-so they are broad and the head sits low between them.
+The character is modelled in Blender by scripts/meshes/blender/character.py, which writes one
+OBJ per material to resources/character/ in a local frame: the camera point (on the face's
+midline at eye height, 1 cm in front of the nose tip) at the origin, forward +z, up -y, right
++x, in metres. This script scales it so that its feet stand on a planet of radius rho whose
+horizon dips by `dip` below the horizontal seen from the eye, places it with the eye at the
+camera position, and maps every vertex into the space's Cartesian view: through normal
+coordinates around the eye, so that on the 3-sphere and in hyperbolic space the figure is
+undistorted and the planet an exact geodesic sphere.
 
-The camera sits at the north pole, the origin of the Cartesian view, and looks
-along +z by default; image up is -y there. The planet lies along +y. All
-lengths are in units of R. Geodesic spheres around points of S^3 are round
-spheres of the stereographic chart, but with another centre and radius, so
-every vertex is placed on S^3 first (planet and head as exact geodesic
-spheres, body parts in normal coordinates around the eye) and then projected.
+Optics on the 3-sphere. Every geodesic from the eye returns to the eye after 2 pi R, arriving
+from behind with its original direction. A ray leaving in direction d therefore shows, unless
+it hits something on the way out, what lies at -d just behind the eye: the image is the point
+reflection of the surroundings. Ahead the rays come back to hit the back of the head, hair with
+the crown at the bottom of the frame; rays that rise come back from below and meet the shoulders
+and upper back, and rising more than the planet's dip (cos dip = sin rho / sin(rho + H) for
+planet radius rho and eye height H) the planet's far side fills the top of the frame; rays that
+fall more than the dip hit the ground ahead.
 
-Output (default directory resources/s3-self-portrait/, committed, 2.5 MB):
-  planet.obj, head.obj (outer shell), helmet.obj (inner shell, the olive
-  lining seen from inside), torso.obj (a boxy superellipsoid set back behind
-  the head), legs.obj (two capsules); fine enough that facets stay below
-  about half a pixel at 640 x 640, and far below the flatness tolerance
-  (largest deviation 7e-7 R). Steps near the eye are longer than the head, so
-  each of its meshes is tested whole there: more triangles cost time, not
-  accuracy.
-And the textures:
-  planet.png  equirectangular continents and oceans with a 15 degree grid; the
-              poles lie left and right of the figure, which stands on the
-              equator, facing along it.
-  hair.png    an azimuthal map centred on the back of the head, its rim the
-              edge of the face opening: auburn hair whose strands spiral out of
-              a crown whorl, skin below the nape hairline.
-  helmet.png  the padded inside of the head, olive quilted fabric, apart from
-              hair, skin, clothes and planet.
-  shirt.png, trousers.png  striped clothing, so the curvature reads.
+Spaces (--space) and their figures, written to resources/<space>-self-portrait/:
+  s3             the 3-sphere of radius R = 1: planet 0.1 R, dip 32 degrees, eye at the north
+                 pole, the origin of the Cartesian view;
+  flat           flat space for FlatQuotient: dip 75 degrees, the figure and planet scaled to
+                 fill --fill of a cube of side --cube centred on them (size and centre printed);
+  poincare       the 3-sphere for the Poincare dodecahedral space: planet 0.05 R, dip 75, the
+                 eye at the centre of the dodecahedron, the figure within 0.24 R of it;
+  hyperbolic     hyperbolic space of curvature radius R = 1, the Poincare ball: planet 0.16 R,
+                 dip 75, and row.obj, planets of 0.3 R at 1, 2, 3 and 4 R ahead;
+  seifert-weber  hyperbolic space: a planet of 0.45 R (dip 60) at the centre of the
+                 Seifert-Weber dodecahedron, the figure on top (eye position printed);
+  sheet          the character alone in Euclidean space, centred on the origin at mid-height,
+                 in metres, for the character sheet; to resources/character-sheet/.
+The character's textures go to resources/character/: skin.png (with brows and lips),
+hair.png (auburn strands spiralling out of a crown whorl on the upper back, in the hair cap's
+azimuthal layout), eyes.png, shirt.png (red and cream horizontal stripes), trousers.png (navy
+twill), shoes.png (brown leather); and planet.png to resources/s3-self-portrait/.
 
-Usage:
-  uv run scripts/meshes/generate_s3_self_portrait.py [--planet-radius 0.1]
-      [--dip 32] [--opening 70] [--resolution 1.0]
-      [--map forward|up|back|upright]
-
---map prints which object each ray of a coarse grid over that view ends on,
-traced along great circles against the exact shapes, without writing
-anything. The views are those of the render commands in the README:
-forward (+z), up (tilted 30 degrees up), back (the lining) and upright
-(forward, rolled by 180 degrees so the head is upright).
-
-Flat space (--space flat). The same figure for the flat closed universes
-(FlatQuotient): built in flat space, the eye at the origin, and scaled so that
-it fills --fill of a cube of side --cube centred on it, whose size and centre
-it prints for the scene file. The planet is smaller (dip 75 degrees), so the
-figure is not lost next to it, and the head more open (115 degrees), so that
-views turned away from +z do not look into its lining. Meshes and hair.png go
-to resources/flat-self-portrait/; the other textures are the 3-sphere's.
-
-  uv run scripts/meshes/generate_s3_self_portrait.py --space flat
-      [--cube 4] [--fill 0.8] [--map forward|diagonal] [--kind HalfTurn]
-
-There --map reads each grid ray's direction off the renderer's own camera
-(render-ray with --renderer, by default target/release/gr_raytracer) and
-marches it straight through the tiling of the cube, glued as --kind says. It
-prints the object each ray ends on, lower case in copies turned or mirrored
-by the z faces' gluing, and how many cubes away that copy is.
-
-The Poincare dodecahedral space (--space poincare). The 3-sphere's figure,
-eye at the north pole, on a smaller planet (0.05 R, dip 75 degrees) so that
-it reaches only 0.24 R below the eye, well inside the insphere of the
-dodecahedron (pi R / 10), and with the flat scenes' open head. Meshes go to
-resources/poincare-self-portrait/. --map forward|diagonal reads the ray
-directions off the renderer's camera as for flat space and follows each
-great circle for half a turn, carrying every sample into the dodecahedron by
-the inverse of the nearest of the 120 elements of I*; it prints the object
-and the ring of copies around the eye's dodecahedron it is in.
-
-Hyperbolic space (--space hyperbolic, --space seifert-weber). The figure in
-hyperbolic space of curvature radius R = 1, exact geodesic spheres for the
-planets, the Cartesian view the Poincare ball. --space hyperbolic: the eye at
-the origin on a planet of 0.16 R, and row.obj, planets of 0.3 R at 1, 2, 3
-and 4 R ahead (HYPERBOLIC_ROW), to resources/hyperbolic-self-portrait/.
---space seifert-weber: a planet of 0.45 R (dip 60 degrees) at the centre of
-the Seifert-Weber dodecahedron, the figure on top, all within 0.87 R of the
-centre, to resources/seifert-weber-self-portrait/; it prints the eye's
-position for --camera-position. Its --map follows each ray copy by copy,
-carried back across the walls by the face pairings as the renderer does, and
-prints the object it ends on within 12 R and how many walls it crossed.
+--map VIEW prints which part each ray of a coarse grid ends on, without writing anything: the
+ray directions come from the renderer's own camera (render-ray with --renderer, by default
+target/release/gr_raytracer) or, on the 3-sphere, its model (camera_directions); each ray is
+followed through the space (great circles; the cube's tiling, --kind; the 120 copies of the
+Poincare dodecahedron; the Seifert-Weber walls, crossed as the renderer does), carried into
+the figure's frame copy by copy and intersected with the meshes there.
 """
 import argparse
 import os
@@ -102,15 +55,13 @@ import os
 import numpy as np
 from PIL import Image
 
-# The figure in units of the head radius, below the eye at the head's centre.
-# y points down (image up is -y), z forward, x right.
-SHOULDER_DROP = 0.95  # top of the torso below the eye
-TORSO = (1.95, 2.3, 1.5)  # half-axes: width, height, depth
-TORSO_BACK = 1.2  # torso centre behind the eye: the head sits forward over the chest
-TORSO_EXPONENT = 8  # superellipsoid: boxy, with flat broad shoulders
-LEG_RADIUS = 0.5
-LEG_SPREAD = 0.62  # distance of each leg's axis from the centre line
-INNER_SHELL = 0.94  # helmet lining radius relative to the head
+CHARACTER = "resources/character"
+PARTS = ("hair", "skin", "eyes", "shirt", "trousers", "shoes")
+LETTERS = {"planet": "P", "hair": "H", "skin": "S", "eyes": "E", "shirt": "T", "trousers": "L",
+           "shoes": "F"}
+LEGEND = ("P planet, H hair, S skin (face, neck, arms), E eyes, T shirt, L trousers, F shoes")
+# Extra depth of the soles below the ground, in metres of the character: the feet stand in it.
+SINK = 0.006
 
 
 def normalise(v):
@@ -134,7 +85,7 @@ def log_north(x):
 
 
 def to_view(x):
-    """The Cartesian view: north stereographic coordinates."""
+    """The Cartesian view of the 3-sphere: north stereographic coordinates."""
     return x[..., 1:] / (1 + x[..., :1])
 
 
@@ -176,121 +127,224 @@ def to_ball(x):
     return x[..., 1:] / (1 + x[..., :1])
 
 
-class Figure:
-    """The figure on its planet, on the unit 3-sphere or, with flat=True, in flat space. Shapes
-    are built in normal coordinates p around the eye, which in flat space are the points
-    themselves, then placed by `place`."""
+def rotation4(axis, angle):
+    """The rotation by `angle` about `axis` through the origin, acting on (X_0, X_1, X_2, X_3)."""
+    a = np.asarray(axis, dtype=float)
+    a = a / np.linalg.norm(a)
+    k = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    m = np.eye(4)
+    m[1:, 1:] = np.eye(3) + np.sin(angle) * k + (1 - np.cos(angle)) * k @ k
+    return m
 
-    def __init__(self, planet_radius, dip_degrees, opening_degrees, flat=False, hyperbolic=False):
-        self.flat = flat
-        self.hyperbolic = hyperbolic
+
+def quaternion_product(a, b):
+    """Products of quaternions (w, x, y, z), broadcast over leading axes."""
+    w1, x1, y1, z1 = np.moveaxis(a, -1, 0)
+    w2, x2, y2, z2 = np.moveaxis(b, -1, 0)
+    return np.stack([
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+    ], axis=-1)
+
+
+# ---------------------------------------------------------------------------- the character
+
+
+def load_obj(path):
+    """Vertices, texture coordinates (one per vertex) and triangles of an OBJ file written by
+    character.py, whose faces use matching v and vt indices."""
+    vertices, uvs, faces = [], [], []
+    with open(path) as source:
+        for line in source:
+            fields = line.split()
+            if not fields:
+                continue
+            if fields[0] == "v":
+                vertices.append([float(x) for x in fields[1:4]])
+            elif fields[0] == "vt":
+                uvs.append([float(x) for x in fields[1:3]])
+            elif fields[0] == "f":
+                faces.append([int(f.split("/")[0]) - 1 for f in fields[1:4]])
+    return np.array(vertices), np.array(uvs), np.array(faces)
+
+
+class Character:
+    """The Blender character's parts, in its local frame (camera point at the origin, metres)."""
+
+    def __init__(self, directory=CHARACTER):
+        self.parts = {name: load_obj(os.path.join(directory, f"{name}.obj")) for name in PARTS}
+        everything = np.vstack([v for v, _, _ in self.parts.values()])
+        self.top, self.soles = everything[:, 1].min(), everything[:, 1].max()
+        # The footprint: how far the soles reach from the vertical through the eye.
+        shoes = self.parts["shoes"][0]
+        bottom = shoes[shoes[:, 1] > self.soles - 0.02]
+        self.reach = np.hypot(bottom[:, 0], bottom[:, 2]).max()
+        self.centre = (everything.min(axis=0) + everything.max(axis=0)) / 2
+        self.radius = np.linalg.norm(everything - self.centre, axis=1).max()
+
+
+# ---------------------------------------------------------------------------- the figure
+
+
+class Figure:
+    """The character standing on its planet, in one of the spaces: "s3" (the unit 3-sphere),
+    "flat" or "hyperbolic" (unit curvature radius). Shapes are built in normal coordinates p
+    around the eye, which in flat space are the points themselves, then placed by `place`."""
+
+    def __init__(self, character, planet_radius, dip_degrees, space):
+        self.character = character
+        self.space = space
+        self.flat = space == "flat"
+        self.hyperbolic = space == "hyperbolic"
+        # Flat scenes: scene units per unit of the figure's own (set to fill the cube).
+        self.unit = 1.0
         # Where a hyperbolic figure is placed: an isometry of the hyperboloid applied to the
         # figure built around the eye at the origin.
         self.frame = np.eye(4)
-        self.scale = 1.0
         self.rho = planet_radius
         dip = np.radians(dip_degrees)
-        # Tangent from the eye to the planet: cos(dip) = sin(rho) / sin(D), D the distance
-        # between eye and planet centre; in flat space cos(dip) = rho / D, in hyperbolic space
-        # cos(dip) = sinh(rho) / sinh(D).
-        if flat:
+        # Tangent from the eye to the planet: cos(dip) = sin(rho) / sin(D) on S^3, D the
+        # distance between eye and planet centre; rho / D in flat space, sinh(rho) / sinh(D) in
+        # hyperbolic space.
+        if self.flat:
             self.distance = planet_radius / np.cos(dip)
-        elif hyperbolic:
+        elif self.hyperbolic:
             self.distance = np.arcsinh(np.sinh(planet_radius) / np.cos(dip))
         else:
             self.distance = np.arcsin(np.sin(planet_radius) / np.cos(dip))
         self.eye_height = self.distance - planet_radius
-        torso_bottom = SHOULDER_DROP + 2 * TORSO[1]
-        # Eye height = (torso bottom + legs) head radii; the legs take up the rest, at least
-        # one torso height.
-        self.head = self.eye_height / (torso_bottom + 2 * TORSO[1])
-        self.opening = np.radians(opening_degrees)
-        h = self.head
-        self.torso_centre = np.array([0.0, (SHOULDER_DROP + TORSO[1]) * h, -TORSO_BACK * h])
-        self.torso_axes = np.array(TORSO) * h
-        self.leg_top = (torso_bottom - 0.5 * TORSO[1]) * h
-        # Legs end on the ground, the planet's surface below the eye (at depth H; the sphere
-        # is round enough at their footprint to ignore its curvature, they sink in a bit).
-        # A small flat planet curves away faster under the feet.
-        self.leg_bottom = self.eye_height + (0.45 if flat else 0.2) * h
+        # Metres of the character to units of the space: the soles a little below the planet's
+        # surface under the outermost point of the footprint, so that the feet stand in it.
+        scale = self.eye_height / character.soles
+        r = character.reach * scale
+        drop = planet_radius - np.sqrt(planet_radius**2 - r**2)
+        self.scale = (self.eye_height + drop) / (character.soles - SINK)
         planet_centre_direction = np.array([0.0, 1.0, 0.0])
-        if flat:
+        if self.flat:
             self.planet_centre = self.distance * planet_centre_direction
-        elif hyperbolic:
+        elif self.hyperbolic:
             self.planet_centre = exp_hyperbolic(self.distance * planet_centre_direction)
         else:
             self.planet_centre = exp_north(self.distance * planet_centre_direction)
 
     def coordinates(self, x):
-        """Normal coordinates around the eye of points x (of S^3, H^3, or of flat space)."""
+        """Normal coordinates around the eye of points x of the scene's model (S^3 in R^4, the
+        hyperboloid, or flat scene coordinates)."""
         if self.hyperbolic:
-            return log_hyperbolic(x)
-        return x if self.flat else log_north(x)
+            return log_hyperbolic(x @ np.linalg.inv(self.frame).T)
+        return x / self.unit if self.flat else log_north(x)
 
     def place(self, p):
-        """The scene's coordinates of the points at normal coordinates p: the Cartesian view of
-        HyperSphere or of Hyperbolic, or flat coordinates in units of `scale`."""
+        """The scene's Cartesian view of the points at normal coordinates p."""
         if self.hyperbolic:
             return to_ball(exp_hyperbolic(p) @ self.frame.T)
-        return self.scale * p if self.flat else to_view(exp_north(p))
+        return self.unit * p if self.flat else to_view(exp_north(p))
 
-    def describe(self):
-        h = self.head
-        unit = "R"
-        if self.flat:
-            h *= self.scale
-            unit = "(flat units)"
-            return (
-                f"planet radius {self.rho * self.scale:.5f}, eye height "
-                f"{self.eye_height * self.scale:.5f}, head radius {h:.5f} {unit}, opening "
-                f"{np.degrees(self.opening):.0f} deg; figure {self.leg_bottom / self.head + 1:.1f} "
-                f"head radii tall"
-            )
-        return (
-            f"planet radius {self.rho:g} {unit}, eye height {self.eye_height:.5f} R, distance "
-            f"eye-planet centre {self.distance:.5f} R, head radius {h:.5f} R, opening "
-            f"{np.degrees(self.opening):.0f} deg; figure {self.leg_bottom / h + 1:.1f} head radii "
-            f"tall, shoulders {2 * TORSO[0]:.1f} wide, top {SHOULDER_DROP} below the eye"
-        )
-
-    # Signed distances (negative inside) along arrays of points x on the unit 3-sphere, or of
-    # flat space in the figure's own units (before `scale`).
     def planet_f(self, x):
+        """Signed distance from the planet (negative inside) of points x of the scene's model."""
         if self.flat:
-            return np.linalg.norm(x - self.planet_centre, axis=-1) - self.rho
+            return np.linalg.norm(x / self.unit - self.planet_centre, axis=-1) - self.rho
         if self.hyperbolic:
+            x = x @ np.linalg.inv(self.frame).T
             return np.arccosh(np.maximum(minkowski(x, self.planet_centre), 1.0)) - self.rho
         return np.arccos(np.clip(x @ self.planet_centre, -1, 1)) - self.rho
 
-    def head_f(self, x):
-        if self.flat:
-            return np.linalg.norm(x, axis=-1) - self.head
-        if self.hyperbolic:
-            return np.arccosh(np.maximum(x[..., 0], 1.0)) - self.head
-        return np.arccos(np.clip(x[..., 0], -1, 1)) - self.head
+    def part(self, name):
+        """A part of the character, placed: vertices in the Cartesian view, uvs, triangles."""
+        vertices, uvs, faces = self.character.parts[name]
+        return self.place(self.scale * vertices), uvs, faces
 
-    def in_opening(self, x):
-        p = self.coordinates(x)
-        return normalise(p)[..., 2] > np.cos(self.opening)
-
-    def torso_f(self, x):
-        p = self.coordinates(x)
-        q = np.abs((p - self.torso_centre) / self.torso_axes) ** TORSO_EXPONENT
-        return q.sum(axis=-1) ** (1 / TORSO_EXPONENT) - 1
-
-    def legs_f(self, x):
-        p = self.coordinates(x)
-        result = np.inf
-        for side in (-1, 1):
-            a = np.array([side * LEG_SPREAD * self.head, self.leg_top, self.torso_centre[2]])
-            b = np.array([side * LEG_SPREAD * self.head, self.leg_bottom, self.torso_centre[2]])
-            t = np.clip(((p - a) @ (b - a)) / ((b - a) @ (b - a)), 0, 1)
-            closest = a + t[..., None] * (b - a)
-            result = np.minimum(result, np.linalg.norm(p - closest, axis=-1) - LEG_RADIUS * self.head)
-        return result
+    def describe(self):
+        unit = "(flat units)" if self.flat else "R"
+        u = self.unit
+        height = (self.character.soles - self.character.top) * self.scale * u
+        head = 0.235 * self.scale * u
+        return (
+            f"planet radius {self.rho * u:.5g}, eye height {self.eye_height * u:.5g}, distance "
+            f"eye-planet centre {self.distance * u:.5g} {unit}; the character "
+            f"{height:.5g} tall, head {head:.5g}, {self.scale * u:.5g} {unit} per metre"
+        )
 
 
-# ---------------------------------------------------------------------------- composition map
+# ---------------------------------------------------------------------------- intersection
+
+
+class Caster:
+    """The character's triangles in normal coordinates around the eye, for intersecting
+    straight segments with them."""
+
+    def __init__(self, figure):
+        names, triangles = [], []
+        for index, name in enumerate(PARTS):
+            vertices, _, faces = figure.character.parts[name]
+            triangles.append(figure.scale * vertices[faces])
+            names += [index] * len(faces)
+        self.triangles = np.vstack(triangles)
+        self.part = np.array(names)
+        self.low = self.triangles.min(axis=1)
+        self.high = self.triangles.max(axis=1)
+        self.centre = figure.scale * figure.character.centre
+        self.radius = figure.scale * figure.character.radius
+
+    def near(self, p0, p1):
+        """Whether the segments p0 -> p1 (arrays) may meet the character."""
+        length = np.linalg.norm(p1 - p0, axis=-1)
+        return np.linalg.norm(p0 - self.centre, axis=-1) < self.radius + length
+
+    def segment(self, p0, p1):
+        """The first triangle the segment p0 -> p1 meets: (fraction along it, part), or None."""
+        low, high = np.minimum(p0, p1), np.maximum(p0, p1)
+        candidates = np.nonzero(np.all((self.low <= high) & (self.high >= low), axis=1))[0]
+        if len(candidates) == 0:
+            return None
+        t = self.triangles[candidates]
+        d = p1 - p0
+        e1, e2 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+        h = np.cross(d, e2)
+        a = (e1 * h).sum(axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f = 1.0 / a
+            s = p0 - t[:, 0]
+            u = f * (s * h).sum(axis=1)
+            q = np.cross(s, e1)
+            v = f * (q * d).sum(axis=1)
+            w = f * (q * e2).sum(axis=1)
+        hit = (np.abs(a) > 1e-30) & (u >= 0) & (v >= 0) & (u + v <= 1) & (w >= 0) & (w <= 1)
+        if not hit.any():
+            return None
+        best = np.argmin(np.where(hit, w, np.inf))
+        return w[best], PARTS[self.part[candidates[best]]]
+
+
+def first_event(figure, caster, s, x, copies):
+    """What a ray sampled at arc lengths s, model points x (each already carried into the
+    domain, its copy's frame) and copy labels `copies` meets first: (index of the sample before
+    it, name), or None. Only consecutive samples within one copy count."""
+    p = figure.coordinates(x)
+    f = figure.planet_f(x)
+    # Normal coordinates jump where a copy's frame does not reach (the antipode on S^3).
+    length = np.linalg.norm(p[1:] - p[:-1], axis=-1)
+    same = (copies[:-1] == copies[1:]) & (length < 4 * np.median(length))
+    events = []
+    enter = np.nonzero(same & (f[:-1] > 0) & (f[1:] <= 0))[0]
+    if len(enter):
+        events.append((s[enter[0]], enter[0], "planet"))
+    for k in np.nonzero(same & caster.near(p[:-1], p[1:]))[0]:
+        if events and s[k] > events[0][0]:
+            break
+        hit = caster.segment(p[k], p[k + 1])
+        if hit:
+            events.append((s[k] + hit[0] * (s[k + 1] - s[k]), k, hit[1]))
+            break
+    if not events:
+        return None
+    _, k, name = min(events)
+    return k, name
+
+
+# ---------------------------------------------------------------------------- composition maps
 
 
 def camera_directions(n, theta, phi, psi):
@@ -308,35 +362,10 @@ def camera_directions(n, theta, phi, psi):
     return normalise(-ez + 2 * w / (1 + i**2 + j**2)[..., None])
 
 
-def composition(figure, directions, samples=40000):
-    """The object each ray ends on: the first surface it crosses along its great circle within
-    one circuit, tracing from the eye."""
-    s = np.linspace(0, 2 * np.pi, samples)[1:]
-    names = np.full(directions.shape[:2], " ", dtype="<U1")
-    for index in np.ndindex(directions.shape[:2]):
-        d = np.concatenate([[0.0], directions[index]])
-        x = np.cos(s)[:, None] * np.array([1.0, 0, 0, 0]) + np.sin(s)[:, None] * d
-        candidates = []
-        for f, symbol in ((figure.planet_f, "P"), (figure.torso_f, "T"), (figure.legs_f, "L")):
-            value = f(x)
-            enter = np.nonzero((value[:-1] > 0) & (value[1:] <= 0))[0]
-            if len(enter):
-                candidates.append((enter[0], symbol))
-        value = figure.head_f(x)
-        cross = np.nonzero(np.sign(value[:-1]) != np.sign(value[1:]))[0]
-        shell = [c for c in cross if not figure.in_opening(x[c : c + 1])[0]]
-        if shell:
-            c = shell[0]
-            candidates.append((c, "H" if value[c] > 0 else "i"))
-        names[index] = min(candidates)[1] if candidates else "."
-    return names
-
-
 VIEWS = {
-    # name: (theta, phi, psi) for the renderer's --theta, --phi, --psi
+    # name: (theta, phi, psi) for the renderer's --theta, --phi, --psi on the 3-sphere
     "forward": (0.0, 0.0, 0.0),
     "up": (np.pi / 6, -np.pi / 2, np.pi / 2),
-    "back": (np.pi, 0.0, 0.0),
     "upright": (0.0, 0.0, np.pi),
 }
 
@@ -348,20 +377,21 @@ FLAT_VIEWS = {
     "diagonal": ("2.2407", "-1.9073", "-0.2139"),
 }
 
+# The same views for a camera in the Poincare space or hyperbolic space, whose tetrads are the
+# 3-sphere's.
+CURVED_VIEWS = {
+    "forward": ("0", "0", "0"),
+    "diagonal": ("0.9009", "-0.3365", "0.2139"),
+}
+POINCARE_RADIUS = 10.0
+SEIFERT_WEBER_RADIUS = 1.0
 
-def flat_twist(kind):
-    """The linear part of the z faces' gluing of a FlatQuotient of this kind."""
-    return {
-        "ThreeTorus": np.diag([1.0, 1.0, 1.0]),
-        "HalfTurn": np.diag([-1.0, -1.0, 1.0]),
-        "MirrorFlip": np.diag([-1.0, 1.0, 1.0]),
-    }[kind]
 
-
-def renderer_directions(renderer, n, angles, geometry):
-    """The ray directions of an n x n grid of pixels, read off the renderer's own camera at the
-    origin of the Cartesian view: the first step of `render-ray` for each pixel, in a scene
-    without objects whose geometry is the TOML table `geometry`."""
+def renderer_directions(renderer, n, angles, geometry, camera="0,0,0"):
+    """The ray directions of an n x n grid of pixels, read off the renderer's own camera at
+    `camera` (Cartesian view): the first step of `render-ray` for each pixel, in a scene without
+    objects whose geometry is the TOML table `geometry`. The cameras are conformal, so these
+    are also the directions in normal coordinates around the camera."""
     import subprocess
     import tempfile
 
@@ -378,7 +408,7 @@ def renderer_directions(renderer, n, angles, geometry):
         for row in range(n):
             for col in range(n):
                 subprocess.run(
-                    [renderer, f"--width={n}", f"--height={n}", "--camera-position=0,0,0",
+                    [renderer, f"--width={n}", f"--height={n}", f"--camera-position={camera}",
                      f"--theta={theta}", f"--phi={phi}", f"--psi={psi}", "--config-file", scene,
                      "render-ray", "--row", str(row), "--col", str(col), "--filename", csv],
                     check=True, capture_output=True,
@@ -388,34 +418,54 @@ def renderer_directions(renderer, n, angles, geometry):
     return directions
 
 
-def flat_directions(renderer, n, view, kind, size, centre):
-    """`renderer_directions` in a FlatQuotient."""
-    geometry = (f"[geometry_type.FlatQuotient]\nkind = \"{kind}\"\nsize = {size}\n"
-                f"centre = [{centre[0]}, {centre[1]}, {centre[2]}]\n")
-    return renderer_directions(renderer, n, FLAT_VIEWS[view], geometry)
+def s3_trace(figure, caster):
+    """Along the great circle, one circuit from the eye."""
+    ds = caster.radius / 40
+    s = np.arange(ds, 2 * np.pi + ds, ds)
+
+    def trace(d):
+        x = np.cos(s)[:, None] * np.array([1.0, 0, 0, 0]) + np.sin(s)[:, None] * np.concatenate([[0.0], d])
+        event = first_event(figure, caster, s, x, np.zeros(len(s), dtype=int))
+        return (event[1], " ") if event else (None, ".")
+
+    return trace
 
 
-# ---------------------------------------------------------------------------- Poincare space
-
-# The views of the Poincare scene, for the renderer's camera at the north pole: forward along +z,
-# through the face of the dodecahedron facing it, image up -y; and 50 degrees right and 15 up.
-POINCARE_VIEWS = {
-    "forward": ("0", "0", "0"),
-    "diagonal": ("0.9009", "-0.3365", "0.2139"),
-}
-POINCARE_RADIUS = 10.0
+def flat_twist(kind):
+    """The linear part of the z faces' gluing of a FlatQuotient of this kind."""
+    return {
+        "ThreeTorus": np.diag([1.0, 1.0, 1.0]),
+        "HalfTurn": np.diag([-1.0, -1.0, 1.0]),
+        "MirrorFlip": np.diag([-1.0, 1.0, 1.0]),
+    }[kind]
 
 
-def quaternion_product(a, b):
-    """Products of quaternions (w, x, y, z), broadcast over leading axes."""
-    w1, x1, y1, z1 = np.moveaxis(a, -1, 0)
-    w2, x2, y2, z2 = np.moveaxis(b, -1, 0)
-    return np.stack([
-        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
-        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
-        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
-    ], axis=-1)
+def flat_trace(figure, caster, kind, size, centre, max_distance):
+    """Straight through the cover, each sample carried into the cube by the gluings of the copy
+    it is in. The copy label is its distance in cubes (the largest offset along the axes), the
+    part's letter lower case in copies turned or mirrored by the z faces' gluing."""
+    twist = flat_twist(kind)
+    centre = np.asarray(centre)
+    ds = caster.radius * figure.unit / 40
+    s = np.arange(0.0, max_distance, ds)
+
+    def trace(d):
+        p = s[:, None] * d
+        cell = np.round((p - centre) / size).astype(int)
+        q = p - centre - size * cell * np.array([1, 1, 0])
+        odd = (cell[:, 2] % 2 == 1)[:, None]
+        q = np.where(odd, q @ twist.T, q)
+        x = centre + q - size * cell * np.array([0, 0, 1])
+        labels = cell[:, 0] * 1_000_000 + cell[:, 1] * 1000 + cell[:, 2]
+        event = first_event(figure, caster, s, x, labels)
+        if not event:
+            return None, "."
+        k, name = event
+        if kind != "ThreeTorus" and cell[k, 2] % 2 == 1:
+            name = name + "~"
+        return name, str(min(np.abs(cell[k]).max(), 9))
+
+    return trace
 
 
 def binary_icosahedral():
@@ -445,112 +495,29 @@ def binary_icosahedral():
     return np.array([quaternion_product(quaternion_product(r, g), conjugate) for g in elements])
 
 
-def poincare_composition(figure, directions, samples=40000):
-    """The object and the copy of the dodecahedron each ray from the eye ends on, along its great
-    circle over half a turn, after which it is back at the eye (-1 is in I*): each sample is
-    carried into the dodecahedron by the inverse of the group element nearest to it, the copy it
-    is in. Returns the object letters and each copy's ring around the north pole: 0 the eye's
-    own, 1 the 12 neighbours across the faces at 36 degrees, then those at 60, 72, 90, 108, 120,
-    144 and 180 degrees (8: centred on the antipode, the eye's own seen from behind)."""
+def poincare_trace(figure, caster):
+    """Along the great circle for half a turn, after which the ray is back at the eye (-1 is in
+    I*): each sample carried into the dodecahedron by the inverse of the nearest group element.
+    The copy label is the ring of that element around 1: 0 the eye's own, 1 the 12 across the
+    faces, then those at 60, 72, 90, 108, 120 and 144 degrees, 8 the copy centred on the
+    antipode, the eye's own seen from behind."""
     group = binary_icosahedral()
     rings = np.array([1.0, np.cos(np.pi / 5), 0.5, np.cos(2 * np.pi / 5), 0.0,
                       -np.cos(2 * np.pi / 5), -0.5, -np.cos(np.pi / 5), -1.0])
-    s = np.linspace(0, np.pi, samples)[1:]
-    names = np.full(directions.shape[:2], " ", dtype="<U1")
-    copies = np.full(directions.shape[:2], " ", dtype="<U1")
-    for index in np.ndindex(directions.shape[:2]):
-        d = np.concatenate([[0.0], directions[index]])
-        x = np.cos(s)[:, None] * np.array([1.0, 0, 0, 0]) + np.sin(s)[:, None] * d
+    ds = caster.radius / 30
+    s = np.arange(ds, np.pi + ds, ds)
+
+    def trace(d):
+        x = np.cos(s)[:, None] * np.array([1.0, 0, 0, 0]) + np.sin(s)[:, None] * np.concatenate([[0.0], d])
         nearest = np.argmax(x @ group.T, axis=1)
-        inverse = group[nearest] * np.array([1, -1, -1, -1])
-        here = quaternion_product(inverse, x)
-        ahead = quaternion_product(inverse, np.vstack([x[1:], x[-1:]]))
-        candidates = []
-        for f, symbol in ((figure.planet_f, "P"), (figure.torso_f, "T"), (figure.legs_f, "L")):
-            a, b = f(here), f(ahead)
-            enter = np.nonzero((a > 0) & (b <= 0))[0]
-            if len(enter):
-                candidates.append((enter[0], symbol))
-        a, b = figure.head_f(here), figure.head_f(ahead)
-        cross = np.nonzero(np.sign(a) != np.sign(b))[0]
-        shell = [c for c in cross if not figure.in_opening(here[c : c + 1])[0]]
-        if shell:
-            c = shell[0]
-            candidates.append((c, "H" if a[c] > 0 else "i"))
-        if candidates:
-            k, symbol = min(candidates)
-            names[index] = symbol
-            copies[index] = str(np.argmin(np.abs(rings - group[nearest[k]][0])))
-        else:
-            names[index] = "."
-            copies[index] = "."
-    return names, copies
+        here = quaternion_product(group[nearest] * np.array([1, -1, -1, -1]), x)
+        event = first_event(figure, caster, s, here, nearest)
+        if not event:
+            return None, "."
+        k, name = event
+        return name, str(np.argmin(np.abs(rings - group[nearest[k]][0])))
 
-
-def flat_composition(figure, directions, kind, size, centre, max_distance, ds=0.01):
-    """The object and the copy of the cube each ray from the eye ends on, marching straight
-    through the cover: each sample is carried into the cube by the gluings of the copy it is in.
-    Returns the object letters, lower case in copies turned or mirrored by the z faces' gluing,
-    and each copy's distance in cubes (the largest of its offsets along the axes)."""
-    twist = flat_twist(kind)
-    # In the figure's own units.
-    size, centre = size / figure.scale, np.asarray(centre) / figure.scale
-    s = np.arange(0.0, max_distance / figure.scale, ds)
-    names = np.full(directions.shape[:2], " ", dtype="<U1")
-    copies = np.full(directions.shape[:2], " ", dtype="<U1")
-    for index in np.ndindex(directions.shape[:2]):
-        p = s[:, None] * directions[index]
-        cell = np.round((p - centre) / size).astype(int)
-
-        def into_cube(points):
-            # Undo the translations along x and y, then the z gluings, each turning (x, y).
-            q = points - centre - size * cell * np.array([1, 1, 0])
-            odd = (cell[:, 2] % 2 == 1)[:, None]
-            q = np.where(odd, q @ twist.T, q)
-            return centre + q - size * cell * np.array([0, 0, 1])
-
-        here = into_cube(p)
-        # The next sample in the same copy, so that crossings are found within one copy.
-        ahead = into_cube(np.vstack([p[1:], p[-1:]]))
-        candidates = []
-        for f, symbol in ((figure.planet_f, "P"), (figure.torso_f, "T"), (figure.legs_f, "L")):
-            a, b = f(here), f(ahead)
-            enter = np.nonzero((a > 0) & (b <= 0))[0]
-            if len(enter):
-                candidates.append((enter[0], symbol))
-        a, b = figure.head_f(here), figure.head_f(ahead)
-        cross = np.nonzero(np.sign(a) != np.sign(b))[0]
-        shell = [c for c in cross if not figure.in_opening(here[c : c + 1])[0]]
-        if shell:
-            c = shell[0]
-            candidates.append((c, "H" if a[c] > 0 else "W"))
-        if candidates:
-            k, symbol = min(candidates)
-            twisted = kind != "ThreeTorus" and cell[k, 2] % 2 == 1
-            names[index] = symbol.lower() if twisted else symbol
-            copies[index] = str(min(np.abs(cell[k]).max(), 9))
-        else:
-            names[index] = "."
-            copies[index] = "."
-    return names, copies
-
-# ---------------------------------------------------------------------------- Seifert-Weber
-
-SEIFERT_WEBER_RADIUS = 1.0
-# The planets of the plain hyperbolic scene, as (distance from the eye, degrees to the right of
-# ahead), at eye level; and their radius, in units of R.
-HYPERBOLIC_ROW = [(1.0, -28.0), (2.0, -5.0), (3.0, 10.0), (4.0, 22.0)]
-HYPERBOLIC_ROW_RADIUS = 0.3
-
-
-def rotation4(axis, angle):
-    """The rotation by `angle` about `axis` through the origin of the hyperboloid."""
-    a = np.asarray(axis, dtype=float)
-    a = a / np.linalg.norm(a)
-    k = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
-    m = np.eye(4)
-    m[1:, 1:] = np.eye(3) + np.sin(angle) * k + (1 - np.cos(angle)) * k @ k
-    return m
+    return trace
 
 
 def seifert_weber():
@@ -572,25 +539,20 @@ def seifert_weber():
     return normals, pairings
 
 
-def seifert_weber_composition(figure, directions, max_distance, ds=0.002):
-    """The object each ray from the eye at the domain's centre ends on, and how many walls it
-    crossed to get there: the geodesic followed copy by copy, carried back across each wall by
-    the face's pairing as the renderer does, sampled within each copy against the figure."""
+def seifert_weber_trace(figure, caster, max_distance):
+    """Copy by copy: the geodesic followed through the dodecahedron, carried back across each
+    wall by the face's pairing as the renderer does. The copy label is the number of walls
+    crossed (9: nine or more)."""
     normals, pairings = seifert_weber()
-    origin = np.array([1.0, 0, 0, 0])
-    # From the domain's coordinates to the figure's.
-    to_figure = np.linalg.inv(figure.frame)
-    names = np.full(directions.shape[:2], " ", dtype="<U1")
-    walls = np.full(directions.shape[:2], " ", dtype="<U1")
-    for index in np.ndindex(directions.shape[:2]):
+    ds = caster.radius / 30
+
+    def trace(d):
         # The eye and its ray: the camera's coordinate frame is the ball's, and the figure's
         # frame is a boost along y, which keeps directions at the eye.
-        x = figure.frame @ origin
-        v = figure.frame @ np.concatenate([[0.0], directions[index]])
-        travelled, crossed, entered, hit = 0.0, 0, None, None
-        while travelled < max_distance and hit is None:
-            # Where the geodesic cosh s x + sinh s v leaves the domain: through the face whose
-            # <X(s), N> = a cosh s + b sinh s vanishes first.
+        x = figure.frame @ np.array([1.0, 0, 0, 0])
+        v = figure.frame @ np.concatenate([[0.0], d])
+        travelled, crossed, entered = 0.0, 0, None
+        while travelled < max_distance:
             a, b = minkowski(x, normals), minkowski(v, normals)
             with np.errstate(divide="ignore", invalid="ignore"):
                 exits = np.where((b < 0) & (-a / b < 1), np.arctanh(np.clip(-a / b, 0, 1)), np.inf)
@@ -598,53 +560,29 @@ def seifert_weber_composition(figure, directions, max_distance, ds=0.002):
                 exits[entered] = np.inf
             face = int(np.argmin(exits))
             length = min(exits[face], max_distance - travelled)
-            s = np.arange(0.0, length + ds, ds)
-            points = (np.cosh(s)[:, None] * x + np.sinh(s)[:, None] * v) @ to_figure.T
-            candidates = []
-            for f, symbol in ((figure.planet_f, "P"), (figure.torso_f, "T"), (figure.legs_f, "L")):
-                values = f(points)
-                enter = np.nonzero((values[:-1] > 0) & (values[1:] <= 0))[0]
-                if len(enter):
-                    candidates.append((enter[0], symbol))
-            values = figure.head_f(points)
-            cross = np.nonzero(np.sign(values[:-1]) != np.sign(values[1:]))[0]
-            shell = [c for c in cross if not figure.in_opening(points[c : c + 1])[0]]
-            if shell:
-                candidates.append((shell[0], "H" if values[shell[0]] > 0 else "i"))
-            if candidates:
-                hit = min(candidates)[1]
-                break
+            s = np.linspace(0.0, length, max(2, int(length / ds) + 2))
+            points = np.cosh(s)[:, None] * x + np.sinh(s)[:, None] * v
+            event = first_event(figure, caster, s, points, np.zeros(len(s), dtype=int))
+            if event:
+                return event[1], str(min(crossed, 9))
             x, v = np.cosh(length) * x + np.sinh(length) * v, np.sinh(length) * x + np.cosh(length) * v
             travelled += length
             if length == exits[face]:
                 x, v = pairings[face] @ x, pairings[face] @ v
-                # The face entered is the opposite one, whose normal is the opposite axis.
                 entered = int(np.argmin(np.linalg.norm(normals[:, 1:] + normals[face, 1:], axis=1)))
                 crossed += 1
-                # Back onto the hyperboloid against rounding.
                 x = x / np.sqrt(minkowski(x, x))
-        names[index] = hit or "."
-        walls[index] = str(min(crossed, 9)) if hit else "."
-    return names, walls
+        return None, "."
 
-
-def row_mesh(resolution):
-    """The planets of the plain hyperbolic scene: exact spheres of radius
-    HYPERBOLIC_ROW_RADIUS, at their distances ahead, at eye level."""
-    rows, cols = int(32 * resolution), int(64 * resolution)
-    directions, uv, triangles = lat_long(rows, cols, ([0, -1, 0], [0, 0, -1], [1, 0, 0]))
-    vertices, uvs, faces = [], [], []
-    for distance, degrees in HYPERBOLIC_ROW:
-        angle = np.radians(degrees)
-        towards = [np.sin(angle), 0.0, np.cos(angle)]
-        points = exp_hyperbolic(HYPERBOLIC_ROW_RADIUS * directions) @ boost(towards, distance).T
-        faces.append(triangles + sum(len(v) for v in vertices))
-        vertices.append(to_ball(points))
-        uvs.append(uv)
-    return np.vstack(vertices), np.vstack(uvs), np.vstack(faces)
+    return trace
 
 
 # ---------------------------------------------------------------------------- meshes
+
+# The planets of the plain hyperbolic scene, as (distance from the eye, degrees to the right of
+# ahead), at eye level; and their radius, in units of R.
+HYPERBOLIC_ROW = [(1.0, -28.0), (2.0, -5.0), (3.0, 10.0), (4.0, 22.0)]
+HYPERBOLIC_ROW_RADIUS = 0.3
 
 
 def write_obj(path, vertices, uvs, triangles, comment, units):
@@ -716,72 +654,20 @@ def planet_mesh(figure, resolution):
     return to_view(points), uv, triangles
 
 
-def head_mesh(figure, radius, resolution):
-    """The head without its front cap: rings around the back of the head (-z) out to the
-    opening. uv is an azimuthal map centred on the back of the head, the rim at radius 0.5,
-    image up (-y) towards v = 0, the head's right (+x) towards u = 0, as seen from behind."""
-    rings, segments = int(24 * resolution), int(64 * resolution)
-    beta_max = np.pi - figure.opening
-    vertices, uvs = [np.array([0.0, 0.0, -1.0])], [(0.5, 0.5)]
-    for k in range(1, rings + 1):
-        beta = beta_max * k / rings
-        for m in range(segments):
-            gamma = 2 * np.pi * m / segments
-            # gamma = 0 straight up (-y), increasing towards +x.
-            direction = np.array(
-                [np.sin(beta) * np.sin(gamma), -np.sin(beta) * np.cos(gamma), -np.cos(beta)]
-            )
-            vertices.append(direction)
-            r = 0.5 * k / rings
-            # Seen from behind the head's right (+x) is on the left of the picture.
-            uvs.append((0.5 - r * np.sin(gamma), 0.5 - r * np.cos(gamma)))
-    triangles = [(0, 1 + (m + 1) % segments, 1 + m) for m in range(segments)]
-    for k in range(rings - 1):
-        for m in range(segments):
-            a = 1 + k * segments + m
-            b = 1 + k * segments + (m + 1) % segments
-            triangles += [(a, b, b + segments), (a, b + segments, a + segments)]
-    return figure.place(radius * np.array(vertices)), np.array(uvs), np.array(triangles)
-
-
-def torso_mesh(figure, resolution):
-    rows, cols = int(24 * resolution), int(48 * resolution)
-    # Polar axis up (-y), seam at the front (+z), stripes along latitude.
+def row_mesh(resolution):
+    """The planets of the plain hyperbolic scene: exact spheres of radius
+    HYPERBOLIC_ROW_RADIUS, at their distances ahead, at eye level."""
+    rows, cols = int(32 * resolution), int(64 * resolution)
     directions, uv, triangles = lat_long(rows, cols, ([0, -1, 0], [0, 0, -1], [1, 0, 0]))
-    # The superellipsoid |x/a|^n + |y/b|^n + |z/c|^n = 1, each direction scaled onto it.
-    scale = (np.abs(directions / figure.torso_axes) ** TORSO_EXPONENT).sum(axis=-1)
-    p = figure.torso_centre + directions * scale[:, None] ** (-1 / TORSO_EXPONENT)
-    return figure.place(p), uv, triangles
-
-
-def legs_mesh(figure, resolution):
-    rows, cols = int(24 * resolution), int(24 * resolution)
-    vertices, uvs, triangles = [], [], []
-    r = LEG_RADIUS * figure.head
-    length = figure.leg_bottom - figure.leg_top
-    for side in (-1, 1):
-        offset = len(vertices)
-        x0 = side * LEG_SPREAD * figure.head
-        # A capsule: hemisphere caps of radius r on a cylinder, parametrised by arc length
-        # along the profile from top to bottom.
-        profile_length = np.pi * r + length
-        for k in range(rows + 1):
-            arc = profile_length * k / rows
-            if arc < np.pi * r / 2:
-                a = arc / r
-                y, radial = figure.leg_top - r * np.cos(a), r * np.sin(a)
-            elif arc > np.pi * r / 2 + length:
-                a = (arc - np.pi * r / 2 - length) / r
-                y, radial = figure.leg_bottom + r * np.sin(a), r * np.cos(a)
-            else:
-                y, radial = figure.leg_top + arc - np.pi * r / 2, r
-            for m in range(cols + 1):
-                phi = 2 * np.pi * m / cols - np.pi
-                z0 = figure.torso_centre[2]
-                vertices.append((x0 + radial * np.sin(phi), y, z0 - radial * np.cos(phi)))
-                uvs.append((m / cols, arc / profile_length))
-        triangles += [tuple(t + offset) for t in grid_triangles(rows, cols)]
-    return figure.place(np.array(vertices)), np.array(uvs), np.array(triangles)
+    vertices, uvs, faces = [], [], []
+    for distance, degrees in HYPERBOLIC_ROW:
+        angle = np.radians(degrees)
+        towards = [np.sin(angle), 0.0, np.cos(angle)]
+        points = exp_hyperbolic(HYPERBOLIC_ROW_RADIUS * directions) @ boost(towards, distance).T
+        faces.append(triangles + sum(len(v) for v in vertices))
+        vertices.append(to_ball(points))
+        uvs.append(uv)
+    return np.vstack(vertices), np.vstack(uvs), np.vstack(faces)
 
 
 # ---------------------------------------------------------------------------- textures
@@ -833,21 +719,24 @@ def planet_texture(path, width=1024):
     save(path, rgb)
 
 
-def hair_texture(path, opening, size=1024):
-    """Azimuthal map centred on the back of the head (see head_mesh): radius 0.5 is the rim of
-    the opening, an angle pi - opening from the back."""
+# The angle from the back of the head that the rim of the hair texture's map stands for, as
+# HAIR_REACH in character.py.
+HAIR_REACH = np.radians(140)
+
+
+def hair_texture(path, size=1024):
+    """The hair cap's azimuthal map, centred on the back of the head: radius 0.5 is HAIR_REACH
+    from the back; the polar angle beta from the back (-z), gamma from up (-y) towards +x."""
     u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
-    # Back to head directions: polar angle beta from the back (-z), gamma from up towards +x.
     du, dv = 0.5 - u, 0.5 - v
     r = np.hypot(du, dv)
-    beta = np.clip(r / 0.5, 0, 1) * (np.pi - opening)
+    beta = np.clip(r / 0.5, 0, 1) * HAIR_REACH
     gamma = np.arctan2(du, dv)
     point = np.stack(
         [np.sin(beta) * np.sin(gamma), -np.sin(beta) * np.cos(gamma), -np.cos(beta)], axis=-1
     )
-    # Crown whorl on the upper back, slightly to the right, low enough to lie within the
-    # band of the head that the forward view shows.
-    crown = normalise(np.array([0.12, -0.45, -0.88]))
+    # Crown whorl on the upper back, slightly to the right.
+    crown = normalise(np.array([0.12, -0.55, -0.83]))
     to_crown = np.arccos(np.clip(point @ crown, -1, 1))
     # Strands spiral out of the crown: the phase is constant along log-spirals around it.
     side = normalise(np.cross(crown, [0.0, 0.0, -1.0]))
@@ -856,7 +745,7 @@ def hair_texture(path, opening, size=1024):
     phase = around + 0.9 * np.log(to_crown + 0.05)
     rng = np.random.default_rng(3)
     strands = np.zeros_like(phase)
-    # Broad strands: the head is seen hugely magnified, so fine ones read as noise.
+    # Broad strands: on the 3-sphere the head is seen hugely magnified.
     for frequency, weight in ((13, 0.5), (29, 0.3), (61, 0.2)):
         offset = rng.uniform(0, 2 * np.pi)
         wobble = 4 * fractal_noise(phase.shape, frequency, falloff=1.5)
@@ -867,199 +756,245 @@ def hair_texture(path, opening, size=1024):
     hair = np.array([140, 62, 30]) * shade[..., None]  # auburn
     # Sheen: a soft band of highlight across the upper back of the head.
     band = np.exp(-((point[..., 1] + 0.35) / 0.18) ** 2)[..., None]
-    hair = hair * (1 + 0.35 * band) + 21 * band
-    # Hairline: skin below the nape (y > 0.35 at the back) and along the rim of the face.
-    nape = point[..., 1] - 0.35 - 0.06 * np.cos(4 * gamma)
-    hairline = np.clip(0.5 - nape * 25, 0, 1) * np.clip((0.97 - r / 0.5) * 30, 0, 1)
-    skin = np.array([222, 176, 146]) * (0.9 + 0.1 * point[..., 1:2].clip(-1, 1))
-    rgb = hair * hairline[..., None] + skin * (1 - hairline[..., None])
-    # Ears, low on both sides.
-    for x_side in (-1, 1):
-        ear = normalise(np.array([x_side * 1.0, 0.12, 0.05]))
-        d = np.arccos(np.clip(point @ ear, -1, 1))
-        rgb = np.where((d < 0.2)[..., None], np.array([205, 150, 125]) * (0.8 + 0.2 * (d / 0.2))[..., None], rgb)
+    save(path, hair * (1 + 0.35 * band) + 21 * band)
+
+
+def skin_texture(path, size=1024):
+    """Skin in the character's cylindrical layout around the head's axis (u from the back, v
+    down from 0.12 m above the camera point, over 1.87 m): even, with brows and lips on the
+    face, which faces u = 0.5."""
+    u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
+    noise = fractal_noise((size, size), seed=5, falloff=1.4)
+    rgb = np.array([224, 178, 148]) * (0.94 + 0.1 * noise[..., None])
+    height = v * 1.87 - 0.12  # metres below the camera point
+    def patch(cu, cv, wu, wv):
+        return np.exp(-(((u - cu) / wu) ** 2) - (((height - cv) / wv) ** 2))
+    # Cheeks, a little warmer.
+    for side in (-1, 1):
+        rgb = rgb * (1 - 0.25 * patch(0.5 + side * 0.075, 0.035, 0.03, 0.02)[..., None]) + (
+            np.array([214, 140, 120]) * 0.25 * patch(0.5 + side * 0.075, 0.035, 0.03, 0.02)[..., None])
+    # Lips, 7 cm below the eyes.
+    lips = np.clip(1.5 - (((u - 0.5) / 0.03) ** 2 + ((height - 0.068) / 0.0055) ** 2), 0, 1)[..., None]
+    rgb = rgb * (1 - lips) + np.array([175, 92, 88]) * lips
+    # Brows, 2.4 cm above the eyes, arched.
+    for side in (-1, 1):
+        across = (u - 0.5 - side * 0.057) / 0.032
+        arch = -0.025 - 0.004 * (1 - across**2)
+        brow = np.clip(1.2 - (across**2 + ((height - arch) / 0.0035) ** 2), 0, 1)[..., None]
+        rgb = rgb * (1 - brow) + np.array([105, 50, 28]) * brow
     save(path, rgb)
 
 
-def helmet_texture(path, size=256):
-    u, v = np.meshgrid(np.arange(size) / size, np.arange(size) / size)
-    quilt = 0.5 + 0.5 * np.cos(2 * np.pi * 12 * (u + v)) * np.cos(2 * np.pi * 12 * (u - v))
-    seam = (np.abs(np.cos(2 * np.pi * 12 * (u + v))) < 0.08) | (
-        np.abs(np.cos(2 * np.pi * 12 * (u - v))) < 0.08
-    )
-    rgb = np.array([98, 108, 62]) * (0.7 + 0.3 * quilt[..., None])  # olive quilted fabric
-    rgb[seam] *= 0.75
+def eyes_texture(path, size=256):
+    """Eyes, v the angle from the eye's axis over pi: an iris and a pupil around v = 0."""
+    u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
+    angle = v * 180.0
+    noise = fractal_noise((size, size), seed=9, falloff=1.2)
+    white = np.array([238, 234, 228]) * np.ones_like(noise)[..., None]
+    iris = np.array([92, 120, 70]) * (0.75 + 0.5 * noise[..., None])  # hazel green
+    rgb = np.where((angle < 38)[..., None], iris, white)
+    rgb = np.where((angle < 17)[..., None], np.array([18, 14, 12]), rgb)
+    rgb = np.where((angle < 4)[..., None], np.array([200, 200, 200]), rgb)  # highlight
     save(path, rgb)
 
 
-def stripes_texture(path, colours, count, size=256, vertical=False):
+def stripes_texture(path, colours, count, size=256, vertical=False, weave=0.0):
     u, v = np.meshgrid(np.arange(size) / size, np.arange(size) / size)
     t = u if vertical else v
     index = (np.floor(t * count).astype(int)) % len(colours)
     rgb = np.array(colours, dtype=float)[index]
     seam = np.abs((t * count) % 1 - 0.5) > 0.46
-    rgb[seam] *= 0.8
+    rgb[seam] *= 0.85
+    if weave:
+        rgb *= (1 + weave * np.sin(2 * np.pi * 64 * (u + v)))[..., None]
     save(path, rgb)
+
+
+def shoes_texture(path, size=256):
+    noise = fractal_noise((size, size), seed=13, falloff=1.6)
+    save(path, np.array([92, 58, 36]) * (0.75 + 0.45 * noise[..., None]))
+
+
+def character_textures(directory):
+    os.makedirs(directory, exist_ok=True)
+    hair_texture(os.path.join(directory, "hair.png"))
+    skin_texture(os.path.join(directory, "skin.png"))
+    eyes_texture(os.path.join(directory, "eyes.png"))
+    stripes_texture(os.path.join(directory, "shirt.png"), [(196, 42, 42), (238, 228, 205)], 14)
+    stripes_texture(os.path.join(directory, "trousers.png"), [(38, 52, 92), (34, 46, 84)], 48,
+                    vertical=True, weave=0.06)
+    shoes_texture(os.path.join(directory, "shoes.png"))
+    for name in ("hair", "skin", "eyes", "shirt", "trousers", "shoes"):
+        path = os.path.join(directory, f"{name}.png")
+        print(f"{path}: {os.path.getsize(path) / 1e3:.0f} kB")
 
 
 # ---------------------------------------------------------------------------- main
 
+DEFAULTS = {
+    # space: (planet radius, dip in degrees, geometry of the figure)
+    "s3": (0.1, 32.0, "s3"),
+    "flat": (0.1, 75.0, "flat"),
+    "poincare": (0.05, 75.0, "s3"),
+    "hyperbolic": (0.16, 75.0, "hyperbolic"),
+    "seifert-weber": (0.45, 60.0, "hyperbolic"),
+}
+
+
+def write_sheet(character, directory):
+    """The character alone in metres, centred on the origin at mid-height on its body axis."""
+    os.makedirs(directory, exist_ok=True)
+    everything = np.vstack([v for v, _, _ in character.parts.values()])
+    shoes = character.parts["shoes"][0]
+    middle = np.array([0.0, (everything[:, 1].min() + everything[:, 1].max()) / 2,
+                       np.median(everything[everything[:, 1] > 0.3, 2])])
+    for name in PARTS:
+        vertices, uvs, faces = character.parts[name]
+        path = os.path.join(directory, f"{name}.obj")
+        size, count = write_obj(path, vertices - middle, uvs, faces, f"The character's {name}",
+                                "in metres, the character centred on the origin")
+        print(f"{path}: {count} triangles, {size / 1e6:.1f} MB")
+    print(f"centre of the sheet in the character's frame: {middle}; height "
+          f"{everything[:, 1].max() - everything[:, 1].min():.3f} m; shoes from "
+          f"{shoes[:, 2].min() - middle[2]:.3f} to {shoes[:, 2].max() - middle[2]:.3f} in z")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--space", choices=["s3", "flat", "poincare", "hyperbolic", "seifert-weber"],
-                        default="s3",
-                        help="the 3-sphere of radius R = 1; flat space with the figure in the "
-                             "middle of a cube for FlatQuotient; or the 3-sphere with a figure "
-                             "inside the dodecahedron of the Poincare space; or hyperbolic "
-                             "space with a row of planets; or the Seifert-Weber dodecahedron "
-                             "with a larger planet at its centre (default: %(default)s)")
+    parser.add_argument("--space", choices=[*DEFAULTS, "sheet"], default="s3")
     parser.add_argument("--planet-radius", type=float,
                         help="planet radius in units of R; in flat space only the proportions "
-                             "matter (default: 0.1, poincare 0.05, hyperbolic 0.16, "
-                             "seifert-weber 0.45)")
+                             "matter (defaults: see the module documentation)")
     parser.add_argument("--dip", type=float,
                         help="the planet's horizon dip below the horizontal seen from the eye, "
-                             "in degrees; sets the eye height (default: 32, seifert-weber 60, "
-                             "otherwise 75)")
-    parser.add_argument("--opening", type=float,
-                        help="half-angle of the head's front opening in degrees; the view's "
-                             "corners are 61 degrees off its axis (default: 70, otherwise 115)")
+                             "in degrees; sets the eye height")
     parser.add_argument("--cube", type=float, default=4.0,
                         help="flat: the side of the cube (default: %(default)s)")
     parser.add_argument("--fill", type=float, default=0.8,
-                        help="flat: the figure's largest extent, eye to the bottom of the "
-                             "planet, as a fraction of the cube's side (default: %(default)s)")
+                        help="flat: the figure's largest extent, the top of the head to the "
+                             "bottom of the planet, as a fraction of the cube's side "
+                             "(default: %(default)s)")
     parser.add_argument("--resolution", type=float, default=1.0,
-                        help="mesh resolution factor (default: %(default)s)")
+                        help="planet mesh resolution factor (default: %(default)s)")
+    parser.add_argument("--character", default=CHARACTER,
+                        help="the Blender character's OBJs (default: %(default)s)")
     parser.add_argument("--meshes", help="default resources/<space>-self-portrait")
-    parser.add_argument("--textures", help="as --meshes")
+    parser.add_argument("--no-textures", action="store_true",
+                        help="do not rewrite the character's textures")
     parser.add_argument("--map", help="print a composition map of this view and exit: "
-                                      f"{', '.join(sorted(VIEWS))}; flat and poincare "
-                                      f"{', '.join(sorted(FLAT_VIEWS))}")
+                                      f"s3 {', '.join(VIEWS)}; otherwise "
+                                      f"{', '.join(FLAT_VIEWS)}")
     parser.add_argument("--map-size", type=int, default=41)
     parser.add_argument("--kind", default="ThreeTorus",
                         choices=["ThreeTorus", "HalfTurn", "MirrorFlip"],
                         help="flat --map: how the cube's faces are glued (default: %(default)s)")
     parser.add_argument("--renderer", default="target/release/gr_raytracer",
-                        help="flat and poincare --map: the renderer whose camera gives the ray "
-                             "directions "
-                             "(default: %(default)s)")
+                        help="--map outside s3: the renderer whose camera gives the ray "
+                             "directions (default: %(default)s)")
     args = parser.parse_args()
-    flat = args.space == "flat"
-    poincare = args.space == "poincare"
-    seifert_weber_space = args.space == "seifert-weber"
-    hyperbolic = args.space in ("hyperbolic", "seifert-weber")
-    dip = args.dip if args.dip is not None else (
-        {"s3": 32.0, "seifert-weber": 60.0}.get(args.space, 75.0))
-    planet_radius = args.planet_radius or {
-        "poincare": 0.05, "hyperbolic": 0.16, "seifert-weber": 0.45}.get(args.space, 0.1)
-    opening = args.opening if args.opening is not None else (70.0 if args.space == "s3" else 115.0)
-    default_directory = f"resources/{args.space}-self-portrait"
-    args.meshes = args.meshes or default_directory
-    # The Poincare and hyperbolic scenes' hair, with the flat scenes' opening, is theirs.
-    args.textures = args.textures or (
-        "resources/flat-self-portrait" if poincare or hyperbolic else default_directory)
+    character = Character(args.character)
+    if args.space == "sheet":
+        write_sheet(character, args.meshes or "resources/character-sheet")
+        return
 
-    figure = Figure(planet_radius, dip, opening, flat=flat, hyperbolic=hyperbolic)
-    if seifert_weber_space:
+    rho, dip, geometry = DEFAULTS[args.space]
+    figure = Figure(character, args.planet_radius or rho, args.dip or dip, geometry)
+    if args.space == "seifert-weber":
         # The planet at the centre of the dodecahedron, the eye above it.
         figure.frame = boost([0, 1, 0], -figure.distance)
         eye = to_ball(figure.frame @ np.array([1.0, 0, 0, 0]))
         print(f"eye (camera position) at {eye[0]:.6g},{eye[1]:.6g},{eye[2]:.6g}; the figure "
-              f"reaches {figure.distance + figure.head:.4f} R from the centre")
+              f"reaches {figure.distance - character.top * figure.scale:.4f} R from the centre")
     centre = None
-    if flat:
+    if figure.flat:
         # Scale the figure to fill the cube and centre the cube on it: between the top of the
         # head and the bottom of the planet, the planet's sides, and the planet's front and back.
-        h = figure.head
-        low = np.array([-figure.rho, -h, -figure.rho])
+        low = np.array([-figure.rho, character.top * figure.scale, -figure.rho])
         high = np.array([figure.rho, figure.distance + figure.rho, figure.rho])
-        figure.scale = args.fill * args.cube / (high - low).max()
-        centre = figure.scale * (low + high) / 2
+        figure.unit = args.fill * args.cube / (high - low).max()
+        centre = figure.unit * (low + high) / 2
     print(figure.describe())
-    if flat:
+    if figure.flat:
         print(f"FlatQuotient: size = {args.cube}, centre = [{centre[0]:.6g}, {centre[1]:.6g}, "
               f"{centre[2]:.6g}]; margin to the cube's walls "
               f"{(1 - args.fill) * args.cube / 2:.4g} above and below")
     if args.map:
-        print("P planet, H back of the head (hair), "
-              f"{'W' if flat else 'i'} inside of the head, T torso, L legs, ", end="")
-        if seifert_weber_space:
-            geometry = ("[geometry_type.HyperbolicQuotient]\nkind = \"SeifertWeber\"\n"
-                        f"radius = {SEIFERT_WEBER_RADIUS}\n")
-            directions = renderer_directions(args.renderer, args.map_size,
-                                             POINCARE_VIEWS[args.map], geometry)
-            names, copies = seifert_weber_composition(figure, directions, 12.0)
-            print(". nothing within 12 R")
-        elif poincare:
+        caster = Caster(figure)
+        if args.space == "s3":
+            directions = camera_directions(args.map_size, *VIEWS[args.map])
+            trace = s3_trace(figure, caster)
+            note = ". nothing (back to the eye)"
+        elif args.space == "flat":
+            geometry = (f"[geometry_type.FlatQuotient]\nkind = \"{args.kind}\"\n"
+                        f"size = {args.cube}\ncentre = [{centre[0]}, {centre[1]}, {centre[2]}]\n")
+            directions = renderer_directions(args.renderer, args.map_size, FLAT_VIEWS[args.map],
+                                             geometry)
+            trace = flat_trace(figure, caster, args.kind, args.cube, centre, 8 * args.cube)
+            note = (". nothing within about 8 cube sides; lower case: in a copy turned "
+                    "(mirrored) by the z faces' gluing")
+        elif args.space == "poincare":
             geometry = ("[geometry_type.SphericalQuotient]\nkind = \"PoincareDodecahedral\"\n"
                         f"radius = {POINCARE_RADIUS}\n")
             directions = renderer_directions(args.renderer, args.map_size,
-                                             POINCARE_VIEWS[args.map], geometry)
-            names, copies = poincare_composition(figure, directions)
-            print(". nothing within half a great circle")
-        elif not flat:
-            names = composition(figure, camera_directions(args.map_size, *VIEWS[args.map]))
-            print(". nothing (back to the eye)")
+                                             CURVED_VIEWS[args.map], geometry)
+            trace = poincare_trace(figure, caster)
+            note = ". nothing within half a great circle"
+        elif args.space == "seifert-weber":
+            geometry = ("[geometry_type.HyperbolicQuotient]\nkind = \"SeifertWeber\"\n"
+                        f"radius = {SEIFERT_WEBER_RADIUS}\n")
+            directions = renderer_directions(args.renderer, args.map_size,
+                                             CURVED_VIEWS[args.map], geometry)
+            trace = seifert_weber_trace(figure, caster, 12.0)
+            note = ". nothing within 12 R"
         else:
-            directions = flat_directions(args.renderer, args.map_size, args.map, args.kind,
-                                         args.cube, centre)
-            names, copies = flat_composition(figure, directions, args.kind, args.cube, centre,
-                                             8 * args.cube)
-            print(". nothing within about 8 cube sides; lower case: in a copy turned (mirrored) by "
-                  "the z faces' gluing")
+            parser.error("--map is not available for plain hyperbolic space")
+
+        def letter_case(result):
+            name, copy = result
+            if name and name.endswith("~"):
+                return name[:-1], copy, True
+            return name, copy, False
+
+        names = np.full(directions.shape[:2], ".", dtype="<U1")
+        copies = np.full(directions.shape[:2], ".", dtype="<U1")
+        for index in np.ndindex(directions.shape[:2]):
+            name, copy, turned = letter_case(trace(directions[index]))
+            if name:
+                names[index] = LETTERS[name].lower() if turned else LETTERS[name]
+                copies[index] = copy
+        print(LEGEND + ", " + note)
         for row in names:
             print(" ".join(row))
-        if flat:
-            print("Copy each ray ends in: its largest offset from the camera's cube along the "
-                  "axes, in cube sides")
-        if poincare:
-            print("Copy each ray ends in: its ring around the eye's dodecahedron, 1 the 12 "
-                  "across its faces, 8 the one centred on the antipode")
-        if seifert_weber_space:
-            print("Walls the ray crossed before its hit (9: nine or more)")
-        if flat or poincare or seifert_weber_space:
+        if args.space != "s3":
+            print({
+                "flat": "Copy each ray ends in: its largest offset from the camera's cube along "
+                        "the axes, in cube sides",
+                "poincare": "Copy each ray ends in: its ring around the eye's dodecahedron, 1 "
+                            "the 12 across its faces, 8 the one centred on the antipode",
+                "seifert-weber": "Walls the ray crossed before its hit (9: nine or more)",
+            }[args.space])
             for row in copies:
                 print(" ".join(row))
         return
 
-    os.makedirs(args.meshes, exist_ok=True)
-    parts = {
-        "planet": (planet_mesh(figure, args.resolution), "The planet"),
-        "head": (head_mesh(figure, figure.head, args.resolution), "The head, open at the front"),
-        "helmet": (head_mesh(figure, INNER_SHELL * figure.head, args.resolution),
-                   "The inside of the head"),
-        "torso": (torso_mesh(figure, args.resolution), "The torso"),
-        "legs": (legs_mesh(figure, args.resolution), "The legs"),
-    }
+    directory = args.meshes or f"resources/{args.space}-self-portrait"
+    os.makedirs(directory, exist_ok=True)
+    units = ("in flat space, the cube of a FlatQuotient around them" if figure.flat
+             else "in the Poincare ball of Hyperbolic" if figure.hyperbolic
+             else "in the Cartesian view of HyperSphere (units of R)")
+    parts = {"planet": (planet_mesh(figure, args.resolution), "The planet")}
+    for name in PARTS:
+        parts[name] = (figure.part(name), f"The character's {name}")
     if args.space == "hyperbolic":
         parts["row"] = (row_mesh(args.resolution),
                         "The planets at 1, 2, 3 and 4 R of the plain hyperbolic scene")
     for name, ((vertices, uvs, triangles), comment) in parts.items():
-        path = os.path.join(args.meshes, f"{name}.obj")
-        units = ("in flat space, the cube of a FlatQuotient around them" if flat
-                 else "in the Poincare ball of Hyperbolic" if hyperbolic
-                 else "in the Cartesian view of HyperSphere (units of R)")
+        path = os.path.join(directory, f"{name}.obj")
         size, count = write_obj(path, vertices, uvs, triangles, comment, units)
         print(f"{path}: {count} triangles, {size / 1e6:.1f} MB")
-
-    os.makedirs(args.textures, exist_ok=True)
-    hair_texture(os.path.join(args.textures, "hair.png"), figure.opening)
-    # Only the hair depends on the figure (on the opening); the flat and Poincare scenes share the
-    # others with the 3-sphere's.
-    textures = (["planet", "hair", "helmet", "shirt", "trousers"] if args.space == "s3"
-                else ["hair"])
-    if args.space == "s3":
-        planet_texture(os.path.join(args.textures, "planet.png"))
-        helmet_texture(os.path.join(args.textures, "helmet.png"))
-        stripes_texture(os.path.join(args.textures, "shirt.png"),
-                        [(200, 40, 40), (235, 225, 205)], count=14)
-        stripes_texture(os.path.join(args.textures, "trousers.png"),
-                        [(40, 60, 110), (34, 52, 98)], count=24, vertical=True)
-    for name in textures:
-        path = os.path.join(args.textures, f"{name}.png")
-        print(f"{path}: {os.path.getsize(path) / 1e3:.0f} kB")
+    if not args.no_textures:
+        character_textures(CHARACTER)
+        planet_texture("resources/s3-self-portrait/planet.png")
 
 
 if __name__ == "__main__":

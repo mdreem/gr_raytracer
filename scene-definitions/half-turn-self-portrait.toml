@@ -1,6 +1,6 @@
 # Your own copies in the half-turn space: the cube of the 3-torus scene, its
 # x and y faces glued by translation, but its z faces (ahead and behind you)
-# glued with a half-turn about the z-axis through the cube's centre, 1.42
+# glued with a half-turn about the z-axis through the cube's centre, 1.46
 # below the eye. Space is flat, closed and orientable; the copies of the cube
 # ahead and behind are turned upside down, those two cubes away upright
 # again, so a ray along z returns to its start only after two cubes, unless
@@ -8,7 +8,7 @@
 #
 # Ahead (forward +z, image up -y): the copy one cube ahead is turned about
 # the axis below the eye, so its planet hangs upside down straight ahead with
-# that copy of you below it, head down, 2.85 below your eye; the upright copy
+# that copy of you below it, head down, 2.91 below your eye; the upright copy
 # of the back of your head is two cubes ahead, hidden behind that planet. The
 # copies to the sides, above and below are translated as in the 3-torus. A
 # ray that has hit nothing after about 32 (eight cubes) shows black.
@@ -24,7 +24,7 @@ beaming_exponent = 0.0
 [geometry_type.FlatQuotient]
 kind = "HalfTurn"
 size = 4.0
-centre = [0.0, 1.42455, 0.0]
+centre = [0.0, 1.45592, 0.0]
 
 [[objects]]
 
@@ -39,39 +39,59 @@ path = "resources/s3-self-portrait/planet.png"
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/flat-self-portrait/head.obj"
+path = "resources/flat-self-portrait/hair.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/flat-self-portrait/hair.png"
+path = "resources/character/hair.png"
 
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/flat-self-portrait/helmet.obj"
+path = "resources/flat-self-portrait/skin.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/s3-self-portrait/helmet.png"
+path = "resources/character/skin.png"
 
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/flat-self-portrait/torso.obj"
+path = "resources/flat-self-portrait/eyes.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/s3-self-portrait/shirt.png"
+path = "resources/character/eyes.png"
 
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/flat-self-portrait/legs.obj"
+path = "resources/flat-self-portrait/shirt.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/s3-self-portrait/trousers.png"
+path = "resources/character/shirt.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/flat-self-portrait/trousers.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/trousers.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/flat-self-portrait/shoes.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/shoes.png"

@@ -293,19 +293,52 @@ gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-a
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --config-file scene-definitions/s3-600-cell.toml render --filename=600-cell-edge.hdr
 ```
 
+### The self-portrait character
+
+The self-portraits share one character, modelled in Blender by `scripts/meshes/blender/character.py`: a
+stylised figure 1.75 m and 7.3 heads tall in a striped short-sleeved shirt, trousers and shoes, with a closed
+head (brow, eye sockets and eyes, nose, cheeks, chin, ears) under an auburn hair cap whose strands spiral out
+of a crown whorl on the upper back. Its parts (body and clothes from skin-modifier skeletons, smoothed by
+subdivision) are written as one OBJ per material to `resources/character/`, in a frame whose origin is the
+camera point: on the face's midline at eye height, 1 cm in front of the nose tip, so that rays from the eye
+start outside every mesh. `scripts/meshes/generate_s3_self_portrait.py` draws the textures, sets the
+character on a planet in each space and maps it into the space's Cartesian view.
+
+```sh
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P scripts/meshes/blender/character.py
+uv run scripts/meshes/generate_s3_self_portrait.py --space s3   # also flat, poincare, hyperbolic, seifert-weber, sheet
+```
+
+`scene-definitions/character-sheet.toml` shows the character alone in Euclidean space, centred on the
+origin at mid-height, facing +z with up -y. Six views from 1.45 m:
+
+```sh
+# Front, back, its left, its right, three-quarter (front right), and from above (image up: its front).
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.0001,0,1.45 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-front.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.0001,0,-1.45 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-back.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=-1.45,0,0 --theta=0 --phi=0 --psi=1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-left.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=1.45,0,0 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-right.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0.8317,0,1.1878 --theta=0 --phi=0 --psi=-1.5708 --config-file scene-definitions/character-sheet.toml render --filename=character-three-quarter.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --camera-position=0,-1.45,0.0001 --theta=0 --phi=0 --psi=-3.1416 --config-file scene-definitions/character-sheet.toml render --filename=character-top.hdr
+```
+
+In Euclidean space `--theta=0` looks at the origin from anywhere; `--psi` then rolls the view. The front and
+back cameras sit 0.1 mm off the z-axis, where the Euclidean camera's frame is undefined.
+
 ### The back of your own head (3-sphere)
 
-`scene-definitions/s3-self-portrait.toml` puts the camera at the eye of a figure standing on a small planet
-in S^3, inside a head that is open at the front. Every ray returns to the eye from behind after `2 pi R`, so
-the view is a point reflection of what is behind you: ahead, the back of your head fills the middle, upside
-down, with your shoulders above it and, above those, the far side of the planet, reached by rays that rise
-more than the horizon's dip; the ground ahead is at the bottom. The meshes and textures are committed;
-`scripts/meshes/generate_s3_self_portrait.py` regenerates them and with `--map` previews a view's layout.
+`scene-definitions/s3-self-portrait.toml` puts the camera at the eye of the character standing on a small
+planet in S^3. Every ray returns to the eye from behind after `2 pi R`, so the view is a point reflection of
+what is behind you: ahead, the back of your head fills the middle, the hair upside down with the crown towards
+the bottom, the neck and ears around it, and above them the far side of the planet, reached by rays that rise
+more than the horizon's dip; the ground ahead is at the bottom. Looking straight down you see your chest. The
+meshes and textures are committed; `scripts/meshes/generate_s3_self_portrait.py` regenerates them and with
+`--map` previews a view's layout.
 
 ```sh
 # Ahead.
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --config-file scene-definitions/s3-self-portrait.toml render --filename=self-portrait-forward.hdr
-# Up 30 degrees: the planet overhead between the shoulders.
+# Up 30 degrees: the planet overhead.
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=0.5236 --phi=-1.5708 --psi=1.5708 --config-file scene-definitions/s3-self-portrait.toml render --filename=self-portrait-up.hdr
 # Ahead, rolled by 180 degrees: the head upright, the planet below it and the ground above.
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --psi=3.1416 --config-file scene-definitions/s3-self-portrait.toml render --filename=self-portrait-upright.hdr
@@ -323,7 +356,7 @@ every copy of the cube that tiles space. Rays travel `max_distance` (default eig
 hit nothing by then shows black. Scene setup warns about objects reaching outside the cube, whose copies a
 ray could miss near the cube's edges; the camera must be inside it.
 
-`scene-definitions/three-torus-self-portrait.toml` puts the figure of the 3-sphere self-portrait, on a
+`scene-definitions/three-torus-self-portrait.toml` puts the character of the 3-sphere self-portrait, on a
 smaller planet, in the middle of a cube of side 4, the camera at its eye. Ahead you see the back of your own
 head at distance 4, your body and planet below it, the planet of the copy above at the top, and the lattice
 of copies receding; turned to the right and up, the copy beside you at the edge.
@@ -353,7 +386,7 @@ origin of the Cartesian view: for I* a regular spherical dodecahedron of inradiu
 case, rays are kept in the domain and objects inside it are seen in all copies. Where the group contains -1,
 as I* does, every ray is back where it started after `pi R`, which is the default `max_distance`.
 
-`scene-definitions/poincare-self-portrait.toml` puts the camera at the eye of the self-portrait figure, on a
+`scene-definitions/poincare-self-portrait.toml` puts the camera at the eye of the self-portrait character, on a
 smaller planet, at the centre of the dodecahedron (radius 10). Ahead, through the face facing +z, the back of
 your own head is `pi R / 5` away, turned by 36 degrees; around it the copies across the other faces and
 further rings of copies; and a ray that misses them all comes back into your eye from behind, so the back of
@@ -378,7 +411,7 @@ and circular arcs meeting the unit sphere at right angles. Rays escape once they
 point at infinity they head for. Objects shrink exponentially with distance: a ball of radius `r` at distance
 `d` has the apparent angular radius `a` with `sin a = sinh(r / R) / sinh(d / R)`.
 
-`scene-definitions/hyperbolic-planets.toml` puts the camera at the eye of the self-portrait figure, on a
+`scene-definitions/hyperbolic-planets.toml` puts the camera at the eye of the self-portrait character, on a
 planet below, with four planets of radius 0.3 R at 1, 2, 3 and 4 R ahead along the horizon, against the sky:
 their angular radii are 15.0, 4.8, 1.7 and 0.64 degrees, against 17.5, 8.6, 5.7 and 4.3 in flat space.
 

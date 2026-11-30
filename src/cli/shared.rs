@@ -1249,7 +1249,7 @@ mod tests {
             radius,
             escape_distance: 20.0,
         };
-        assert_eq!(triangles_of(&config).len(), 42432);
+        assert!(triangles_of(&config).len() > 40_000);
         let camera = Point::new(0.0, 0.0, 0.0, 0.0, PoincareBallChart::Ball);
         let velocity =
             resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
@@ -1284,6 +1284,50 @@ mod tests {
                 .render_ray(0, 0, opts, config, outside, &mut sink)
                 .is_err()
         );
+    }
+
+    /// The character sheet builds from its committed meshes, every triangle passing the checks.
+    #[test]
+    fn the_character_sheet_builds_and_validates_cleanly() {
+        use crate::cli::cli::App;
+        use clap::Parser;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scene-definitions/character-sheet.toml"
+        );
+        let config: RenderConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(config.geometry_type, configuration::GeometryType::Euclidean);
+        let geometry = EuclideanSpace::new();
+        let mut triangles = Vec::new();
+        for object in &config.objects {
+            let configuration::ObjectsConfig::TriangleMesh {
+                path, home_chart, ..
+            } = object
+            else {
+                panic!("expected only meshes");
+            };
+            for t in obj::load(path).unwrap() {
+                let triangle = triangle_from_config(
+                    &geometry,
+                    CartesianChart::Cartesian,
+                    t.vertices,
+                    t.uvs,
+                    home_chart,
+                )
+                .unwrap();
+                triangles.push((triangle, DEFAULT_FLATNESS_TOLERANCE));
+            }
+        }
+        assert_eq!(config.objects.len(), 6);
+        let validation = triangle_validation::validate(&geometry, &triangles);
+        assert!(!validation.has_warnings(), "{validation:?}");
+        let camera = Point::new_cartesian(0.0, 0.0001, 0.0, 1.45);
+        let velocity =
+            resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+        let opts = App::try_parse_from(["gr_raytracer", "render"])
+            .unwrap()
+            .global_opts;
+        assert!(create_scene(&geometry, camera, velocity, opts, config).is_ok());
     }
 
     /// The example scene builds: its triangles get their home charts and textures.

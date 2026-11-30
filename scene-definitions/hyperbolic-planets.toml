@@ -40,49 +40,69 @@ path = "resources/s3-self-portrait/planet.png"
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/hyperbolic-self-portrait/head.obj"
-temperature = 0.0
-
-[objects.TriangleMesh.texture.Bitmap]
-beaming_exponent = 0.0
-path = "resources/flat-self-portrait/hair.png"
-
-[[objects]]
-
-[objects.TriangleMesh]
-path = "resources/hyperbolic-self-portrait/helmet.obj"
-temperature = 0.0
-
-[objects.TriangleMesh.texture.Bitmap]
-beaming_exponent = 0.0
-path = "resources/s3-self-portrait/helmet.png"
-
-[[objects]]
-
-[objects.TriangleMesh]
-path = "resources/hyperbolic-self-portrait/torso.obj"
-temperature = 0.0
-
-[objects.TriangleMesh.texture.Bitmap]
-beaming_exponent = 0.0
-path = "resources/s3-self-portrait/shirt.png"
-
-[[objects]]
-
-[objects.TriangleMesh]
-path = "resources/hyperbolic-self-portrait/legs.obj"
-temperature = 0.0
-
-[objects.TriangleMesh.texture.Bitmap]
-beaming_exponent = 0.0
-path = "resources/s3-self-portrait/trousers.png"
-
-[[objects]]
-
-[objects.TriangleMesh]
 path = "resources/hyperbolic-self-portrait/row.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
 path = "resources/s3-self-portrait/planet.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-self-portrait/hair.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/hair.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-self-portrait/skin.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/skin.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-self-portrait/eyes.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/eyes.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-self-portrait/shirt.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/shirt.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-self-portrait/trousers.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/trousers.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-self-portrait/shoes.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/shoes.png"

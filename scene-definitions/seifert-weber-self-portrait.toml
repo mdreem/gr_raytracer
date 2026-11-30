@@ -5,7 +5,7 @@
 # One face faces +z. A planet of radius 0.45 R sits at the centre of the
 # dodecahedron, the figure of the other self-portraits on top of it, its eye,
 # the camera, at 0.83 R from the centre: --camera-position=0,-0.393344,0 in
-# the Poincare ball. Head and all stay within 0.87 R of the centre, inside
+# the Poincare ball. Head and all stay within 0.86 R of the centre, inside
 # the insphere.
 #
 # Copies of the dodecahedron tile hyperbolic space, their number growing
@@ -49,39 +49,59 @@ path = "resources/s3-self-portrait/planet.png"
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/seifert-weber-self-portrait/head.obj"
+path = "resources/seifert-weber-self-portrait/hair.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/flat-self-portrait/hair.png"
+path = "resources/character/hair.png"
 
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/seifert-weber-self-portrait/helmet.obj"
+path = "resources/seifert-weber-self-portrait/skin.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/s3-self-portrait/helmet.png"
+path = "resources/character/skin.png"
 
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/seifert-weber-self-portrait/torso.obj"
+path = "resources/seifert-weber-self-portrait/eyes.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/s3-self-portrait/shirt.png"
+path = "resources/character/eyes.png"
 
 [[objects]]
 
 [objects.TriangleMesh]
-path = "resources/seifert-weber-self-portrait/legs.obj"
+path = "resources/seifert-weber-self-portrait/shirt.obj"
 temperature = 0.0
 
 [objects.TriangleMesh.texture.Bitmap]
 beaming_exponent = 0.0
-path = "resources/s3-self-portrait/trousers.png"
+path = "resources/character/shirt.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/seifert-weber-self-portrait/trousers.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/trousers.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/seifert-weber-self-portrait/shoes.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/shoes.png"
