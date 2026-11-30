@@ -427,10 +427,11 @@ mod tests {
         lines
     }
 
-    /// Hits of spheres and discs, and the colour `Objects` composes from them, recorded bit for
-    /// bit before `Hittable::intersects` took a segment and returned the hit point in the
-    /// geometry's atlas instead of the Cartesian view. The interface change must not alter
-    /// images.
+    /// Hits of spheres and discs, and the colour `Objects` composes from them, recorded before
+    /// `Hittable::intersects` took a segment and returned the hit point in the geometry's atlas
+    /// instead of the Cartesian view. The interface change must not alter images. They matched
+    /// bit for bit on the machine that recorded them; other platforms' libm (sin, atan2, ...) can
+    /// differ in the last bits, so the numbers are compared to a relative 1e-12.
     #[test]
     fn sphere_and_disc_hits_are_unchanged_by_the_segment_interface() {
         use crate::geometry::atlases::spherical::SphericalChart;
@@ -520,7 +521,67 @@ mod tests {
         ];
         assert_eq!(actual.len(), expected.len());
         for (actual, expected) in actual.iter().zip(expected) {
-            assert_eq!(actual, expected);
+            assert_matches_to_rounding(actual, expected);
+        }
+    }
+
+    /// Split a Debug line into its text and its numbers.
+    fn text_and_numbers(line: &str) -> (String, Vec<f64>) {
+        let mut text = String::new();
+        let mut numbers = Vec::new();
+        let mut token = String::new();
+        let flush = |token: &mut String, text: &mut String, numbers: &mut Vec<f64>| {
+            match token.parse::<f64>() {
+                Ok(n) if token.chars().any(|c| c.is_ascii_digit()) => {
+                    numbers.push(n);
+                    text.push('#');
+                }
+                _ => text.push_str(token),
+            }
+            token.clear();
+        };
+        for c in line.chars() {
+            if c.is_ascii_digit() || matches!(c, '.' | '-' | 'e' | '+') {
+                token.push(c);
+            } else {
+                flush(&mut token, &mut text, &mut numbers);
+                text.push(c);
+            }
+        }
+        flush(&mut token, &mut text, &mut numbers);
+        (text, numbers)
+    }
+
+    /// Same structure, and every number equal to a relative 1e-12 (absolute near zero).
+    fn assert_matches_to_rounding(actual: &str, expected: &str) {
+        let (actual_text, actual_numbers) = text_and_numbers(actual);
+        let (expected_text, expected_numbers) = text_and_numbers(expected);
+        assert_eq!(actual_text, expected_text, "{actual}\nvs {expected}");
+        for (a, e) in actual_numbers.iter().zip(&expected_numbers) {
+            assert!(
+                (a - e).abs() <= 1e-12 * a.abs().max(e.abs()).max(1.0),
+                "{a} vs {e} in\n{actual}\nvs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn rounding_comparison_still_catches_real_changes() {
+        let line = "kerr chord 2 object 1: Some(([0.0, 6.057142857142857, 1.1], 0.5, None))";
+        assert_matches_to_rounding(line, line);
+        assert_matches_to_rounding(
+            line,
+            "kerr chord 2 object 1: Some(([0.0, 6.057142857142858, 1.1], 0.5, None))",
+        );
+        for changed in [
+            "kerr chord 2 object 1: Some(([0.0, 6.0571428571, 1.1], 0.5, None))",
+            "kerr chord 2 object 1: None",
+            "kerr chord 2 object 0: Some(([0.0, 6.057142857142857, 1.1], 0.5, None))",
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| assert_matches_to_rounding(line, changed)).is_err(),
+                "{changed}"
+            );
         }
     }
 }
