@@ -87,7 +87,7 @@ impl<'a, G: Geometry> Objects<'a, G> {
         let mut resulting_color = None;
         let mut nearest_s = f64::INFINITY;
 
-        let segment = Segment::new(y_start, y_end);
+        let segment = Segment::new(y_start, y_end, self.geometry);
 
         // The step size can be rather large, so several objects may be hit within one segment:
         // the one nearest along the segment wins.
@@ -336,7 +336,7 @@ mod tests {
         end: &Step<C>,
         geometry: &dyn Geometry<Chart = C>,
     ) -> Hit {
-        let intersection = hittable.intersects(&Segment::new(start, end), geometry)?;
+        let intersection = hittable.intersects(&Segment::new(start, end, geometry), geometry)?;
         let point = intersection.intersection_point;
         let point = point.chart.transition_point(&point, start.x.chart);
         Some((

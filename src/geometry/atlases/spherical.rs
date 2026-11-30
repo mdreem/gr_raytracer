@@ -13,6 +13,10 @@ impl Chart for SphericalChart {
     fn tetrad_handedness_fallback(&self) -> f64 {
         -1.0
     }
+
+    fn azimuth_index(&self) -> Option<usize> {
+        Some(3)
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]

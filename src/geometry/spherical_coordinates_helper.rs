@@ -4,6 +4,12 @@ use crate::geometry::point::Point;
 use log::trace;
 
 /// Rotate the spatial vector `(x, y, z)` about the x-axis by `deg` degrees.
+/// `phi` shifted by a multiple of 2 pi to within pi of `reference`.
+pub fn azimuth_near(phi: f64, reference: f64) -> f64 {
+    let turn = 2.0 * std::f64::consts::PI;
+    phi - turn * ((phi - reference) / turn).round()
+}
+
 pub fn rotate_about_x(x: f64, y: f64, z: f64, deg: f64) -> (f64, f64, f64) {
     if deg == 0.0 {
         return (x, y, z);

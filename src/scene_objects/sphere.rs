@@ -185,7 +185,7 @@ mod tests {
         start: Point<CartesianChart>,
         end: Point<CartesianChart>,
     ) -> Segment<CartesianChart> {
-        Segment::new(&as_step(start), &as_step(end))
+        Segment::new(&as_step(start), &as_step(end), &EuclideanSpace::new())
     }
 
     fn create_sphere_at(x: f64, y: f64, z: f64) -> Sphere {

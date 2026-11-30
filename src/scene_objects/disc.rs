@@ -284,7 +284,11 @@ mod tests {
         )
     }
 
-    fn crossing_at<C: GeometryChart>(chart: C, x: f64) -> Segment<C> {
+    fn crossing_at<C: GeometryChart>(
+        geometry: &dyn Geometry<Chart = C>,
+        chart: C,
+        x: f64,
+    ) -> Segment<C> {
         let start = C::point_from_cartesian(chart, &Point::new_cartesian(0.0, x, 0.0, 0.1));
         let end = C::point_from_cartesian(chart, &Point::new_cartesian(0.0, x, 0.0, -0.1));
         // Straight-line tangent, so the Cubic Hermite reduces to the linear crossing this fixture describes.
@@ -303,6 +307,7 @@ mod tests {
                 t: 1.0,
                 step: 1,
             },
+            geometry,
         )
     }
 
@@ -317,15 +322,15 @@ mod tests {
 
         // Cartesian R = 0.8 -> BL r = sqrt(0.64 - 0.499^2) ~ 0.625 < 0.795:
         // no gas there.
-        let segment = crossing_at(geometry.kerr_schild_chart(), 0.8);
+        let segment = crossing_at(&geometry, geometry.kerr_schild_chart(), 0.8);
         assert!(disc.intersects(&segment, &geometry).is_none());
 
         // Cartesian R = 0.95 -> BL r ~ 0.808 > 0.795: inside the disc.
-        let segment = crossing_at(geometry.kerr_schild_chart(), 0.95);
+        let segment = crossing_at(&geometry, geometry.kerr_schild_chart(), 0.95);
         assert!(disc.intersects(&segment, &geometry).is_some());
 
         // Outer edge: Cartesian R = 8.01 -> BL r ~ 7.994 < 8.0: still gas.
-        let segment = crossing_at(geometry.kerr_schild_chart(), 8.01);
+        let segment = crossing_at(&geometry, geometry.kerr_schild_chart(), 8.01);
         assert!(disc.intersects(&segment, &geometry).is_some());
     }
 
@@ -334,11 +339,11 @@ mod tests {
         let geometry = EuclideanSpace::new();
         let disc = create_disc(3.05, 8.0);
 
-        let segment = crossing_at(CartesianChart::Cartesian, 3.0);
+        let segment = crossing_at(&geometry, CartesianChart::Cartesian, 3.0);
         assert!(disc.intersects(&segment, &geometry).is_none());
-        let segment = crossing_at(CartesianChart::Cartesian, 3.1);
+        let segment = crossing_at(&geometry, CartesianChart::Cartesian, 3.1);
         assert!(disc.intersects(&segment, &geometry).is_some());
-        let segment = crossing_at(CartesianChart::Cartesian, 8.1);
+        let segment = crossing_at(&geometry, CartesianChart::Cartesian, 8.1);
         assert!(disc.intersects(&segment, &geometry).is_none());
     }
 
@@ -352,7 +357,11 @@ mod tests {
 
         // Cartesian R such that BL r == inner edge: R = sqrt(r^2 + a^2).
         let r_inner_cartesian = (0.795f64 * 0.795 + 0.499 * 0.499).sqrt();
-        let segment = crossing_at(geometry.kerr_schild_chart(), r_inner_cartesian + 1e-6);
+        let segment = crossing_at(
+            &geometry,
+            geometry.kerr_schild_chart(),
+            r_inner_cartesian + 1e-6,
+        );
         let intersection = disc
             .intersects(&segment, &geometry)
             .expect("should hit the inner edge");
@@ -382,6 +391,7 @@ mod tests {
                 t: 1.0,
                 step: 1,
             },
+            &EuclideanSpace::new(),
         )
     }
 

@@ -11,6 +11,11 @@ pub trait Chart: Copy + PartialEq + Debug + Send + Sync + 'static {
     /// Handedness of the spatial tetrad that geometries build in this chart; the camera
     /// falls back to it where the Cartesian triple product degenerates.
     fn tetrad_handedness_fallback(&self) -> f64;
+    /// Index of the coordinate that is an azimuth, periodic with period 2 pi, if the chart has
+    /// one. Coordinates of the same event may then differ by multiples of 2 pi.
+    fn azimuth_index(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Everything the renderer requires of a geometry's chart. Implemented automatically for every
