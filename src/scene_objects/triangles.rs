@@ -8,10 +8,137 @@ use crate::rendering::light::radiance::Radiance;
 use crate::rendering::texture::{TextureMapHandle, UVCoordinates};
 use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
 use nalgebra::{Vector3, Vector4};
+use std::f64::consts::PI;
 
 /// Slack on the barycentric bounds, so that a ray through an edge shared by two triangles hits at
 /// least one of them despite rounding.
 const BARYCENTRIC_TOLERANCE: f64 = 1e-12;
+
+/// Relative slack on a triangle's bounding box. It covers the barycentric tolerance (1e-12 of an
+/// edge) and the rounding of the curve and its hull with a wide margin, so the box test never
+/// rejects a segment that the full test hits.
+const BOUNDS_TOLERANCE: f64 = 1e-9;
+
+/// Axis-aligned box in the spatial coordinates of a chart.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Aabb {
+    pub min: Vector3<f64>,
+    pub max: Vector3<f64>,
+}
+
+impl Aabb {
+    pub fn around(points: &[Vector3<f64>]) -> Aabb {
+        let mut bounds = Aabb {
+            min: points[0],
+            max: points[0],
+        };
+        for p in &points[1..] {
+            bounds.min = bounds.min.inf(p);
+            bounds.max = bounds.max.sup(p);
+        }
+        bounds
+    }
+
+    /// False if either box has a NaN bound: a curve that could not be transitioned hits nothing.
+    pub fn overlaps(&self, other: &Aabb) -> bool {
+        (0..3).all(|i| self.min[i] <= other.max[i] && other.min[i] <= self.max[i])
+    }
+
+    pub fn expanded(&self, margin: f64) -> Aabb {
+        let margin = Vector3::repeat(margin);
+        Aabb {
+            min: self.min - margin,
+            max: self.max + margin,
+        }
+    }
+
+    /// The box moved by `by` along `axis`.
+    pub fn shifted(&self, axis: usize, by: f64) -> Aabb {
+        let mut shifted = *self;
+        shifted.min[axis] += by;
+        shifted.max[axis] += by;
+        shifted
+    }
+}
+
+/// The Hermite curve of a segment in a home chart, ready to be intersected with the triangles
+/// there: transitioned once, its azimuth (if the chart has one) starting in [-pi, pi], and with the
+/// bounding box of its Bézier control points. On s in [0, 1] the cubic Hermite curve is the cubic
+/// Bézier curve with control points q0, q0 + m0 / 3, q1 - m1 / 3 and q1 (m: derivatives by s), so
+/// by the convex hull property that box encloses the whole curve.
+pub(crate) struct HomeCurve {
+    coefficients: [Vector4<f64>; 4],
+    /// Index of the azimuth among the spatial coordinates.
+    azimuth: Option<usize>,
+    hull: Aabb,
+}
+
+impl HomeCurve {
+    pub fn new<C: GeometryChart>(segment: &Segment<C>, home_chart: C) -> HomeCurve {
+        let mut segment = segment.in_chart(home_chart);
+        let azimuth = home_chart.azimuth_index();
+        if azimuth.is_some() {
+            segment = segment.with_azimuth_near(0.0);
+        }
+        let coefficients = segment.hermite_coefficients();
+        HomeCurve {
+            coefficients,
+            azimuth: azimuth.map(|index| index - 1),
+            hull: bezier_hull(&coefficients),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn hull(&self) -> &Aabb {
+        &self.hull
+    }
+
+    /// Whole turns by which to shift the curve's azimuth so that it starts within pi of
+    /// `azimuth`, as `Segment::with_azimuth_near` does.
+    fn turns_towards(&self, azimuth: f64) -> f64 {
+        match self.azimuth {
+            Some(i) => -((self.coefficients[0][i + 1] - azimuth) / (2.0 * PI)).round(),
+            None => 0.0,
+        }
+    }
+
+    /// Hull of the curve shifted by `turns` whole turns in azimuth.
+    fn hull_turned(&self, turns: f64) -> Aabb {
+        match self.azimuth {
+            Some(i) if turns != 0.0 => self.hull.shifted(i, turns * 2.0 * PI),
+            _ => self.hull,
+        }
+    }
+
+    /// Coefficients of the curve shifted by `turns` whole turns in azimuth.
+    fn coefficients_turned(&self, turns: f64) -> [Vector4<f64>; 4] {
+        let mut coefficients = self.coefficients;
+        if let Some(i) = self.azimuth {
+            coefficients[0][i + 1] += turns * 2.0 * PI;
+        }
+        coefficients
+    }
+}
+
+/// Bounding box of the Bézier control points of the cubic c0 + c1 s + c2 s^2 + c3 s^3, spatial
+/// part.
+pub(crate) fn bezier_hull([c0, c1, c2, c3]: &[Vector4<f64>; 4]) -> Aabb {
+    let p0 = c0;
+    let p1 = c0 + c1 / 3.0;
+    let p2 = c0 + (2.0 * c1 + c2) / 3.0;
+    let p3 = c0 + c1 + c2 + c3;
+    Aabb::around(&[p0, &p1, &p2, &p3].map(|p| Vector3::new(p[1], p[2], p[3])))
+}
+
+/// Hit of a curve with a triangle: segment parameter, barycentric coordinates and the point
+/// (time and spatial coordinates in the home chart).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TriangleHit {
+    pub s: f64,
+    pub u: f64,
+    pub v: f64,
+    pub point: Vector4<f64>,
+}
 
 /// A triangle defined as the coordinate-flat simplex spanned by its vertices in its home chart.
 /// Rays are transitioned into the home chart before intersecting, so every ray sees the same
@@ -31,8 +158,10 @@ pub struct Triangle<C: GeometryChart> {
     home_chart: C,
     /// edge1 x edge2: normal of the triangle's plane in coordinate space.
     normal: Vector3<f64>,
-    /// Azimuth of the centroid, for charts with an azimuth.
+    /// Azimuth of the centroid in [-pi, pi], for charts with an azimuth.
     centroid_azimuth: Option<f64>,
+    /// Bounding box of the vertices, with slack (see `BOUNDS_TOLERANCE`).
+    bounds: Aabb,
     /// Texture coordinates of the vertices, interpolated barycentrically.
     uvs: [[f64; 2]; 3],
     texture_mapper: TextureMapHandle,
@@ -55,12 +184,17 @@ impl<C: GeometryChart> Triangle<C> {
         let home_chart = v1.chart;
         let mut vertices = [v1, v2, v3].map(|p| Vector3::new(p[1], p[2], p[3]));
         // Vertices straddling the azimuth's branch cut would span the whole circle in
-        // coordinates; take the short way round instead.
+        // coordinates; take the short way round instead, then put the centroid in [-pi, pi].
         let centroid_azimuth = home_chart.azimuth_index().map(|index| {
             let i = index - 1;
             let reference = vertices[0][i];
             for vertex in &mut vertices[1..] {
                 vertex[i] = azimuth_near(vertex[i], reference);
+            }
+            let centroid = vertices.iter().map(|v| v[i]).sum::<f64>() / 3.0;
+            let shift = azimuth_near(centroid, 0.0) - centroid;
+            for vertex in &mut vertices {
+                vertex[i] += shift;
             }
             vertices.iter().map(|v| v[i]).sum::<f64>() / 3.0
         });
@@ -71,11 +205,14 @@ impl<C: GeometryChart> Triangle<C> {
                 "triangle vertices {vertices:?} in {home_chart:?} must span a triangle"
             ));
         }
+        let bounds = Aabb::around(&vertices);
+        let scale = (bounds.max - bounds.min).amax() + bounds.min.amax().max(bounds.max.amax());
         Ok(Self {
             vertices,
             home_chart,
             normal,
             centroid_azimuth,
+            bounds: bounds.expanded(BOUNDS_TOLERANCE * scale),
             uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
             texture_mapper,
             temperature,
@@ -100,6 +237,65 @@ impl<C: GeometryChart> Triangle<C> {
             u: w * a[0] + u * b[0] + v * c[0],
             v: w * a[1] + u * b[1] + v * c[1],
         }
+    }
+
+    /// Hit of `curve` with the triangle, or `None`. Rejects the curve without solving if its hull
+    /// misses the triangle's bounding box, which never changes the result.
+    pub(crate) fn hit(&self, curve: &HomeCurve) -> Option<TriangleHit> {
+        let turns = self.curve_turns(curve);
+        if !self.bounds.overlaps(&curve.hull_turned(turns)) {
+            return None;
+        }
+        self.hit_turned(curve, turns)
+    }
+
+    /// `hit` without the bounding box test: the reference for culling.
+    #[cfg(test)]
+    pub(crate) fn hit_without_culling(&self, curve: &HomeCurve) -> Option<TriangleHit> {
+        self.hit_turned(curve, self.curve_turns(curve))
+    }
+
+    fn curve_turns(&self, curve: &HomeCurve) -> f64 {
+        self.centroid_azimuth
+            .map_or(0.0, |azimuth| curve.turns_towards(azimuth))
+    }
+
+    /// Substitute the curve, shifted by `turns` in azimuth, into the triangle's plane: the
+    /// smallest root in [0, 1) with barycentric coordinates inside is the hit.
+    fn hit_turned(&self, curve: &HomeCurve, turns: f64) -> Option<TriangleHit> {
+        let spatial = |v: &Vector4<f64>| Vector3::new(v[1], v[2], v[3]);
+        let coefficients = curve.coefficients_turned(turns);
+        let [c0, c1, c2, c3] = &coefficients;
+        let (c1, c2, c3) = (spatial(c1), spatial(c2), spatial(c3));
+        let n = &self.normal;
+        let plane = [
+            n.dot(&(spatial(c0) - self.vertices[0])),
+            n.dot(&c1),
+            n.dot(&c2),
+            n.dot(&c3),
+        ];
+        // A segment running within a plane parallel to the triangle never crosses it.
+        let along = c1.norm() + c2.norm() + c3.norm();
+        if plane[1].abs() + plane[2].abs() + plane[3].abs() <= 1e-12 * n.norm() * along {
+            return None;
+        }
+
+        for s in cubic_roots_in_unit_interval(plane) {
+            let [c0, c1, c2, c3] = &coefficients;
+            let q = c0 + s * (c1 + s * (c2 + s * c3));
+            let (u, v) = self.barycentric(&spatial(&q));
+            if inside(u, v) {
+                let [a, b, c] = &self.vertices;
+                let point = (1.0 - u - v) * a + u * b + v * c;
+                return Some(TriangleHit {
+                    s,
+                    u,
+                    v,
+                    point: Vector4::new(q[0], point[0], point[1], point[2]),
+                });
+            }
+        }
+        None
     }
 
     /// Barycentric coordinates (u, v) of `p`, projected onto the triangle's plane: the point is
@@ -255,47 +451,13 @@ impl<C: GeometryChart> Hittable<C> for Triangle<C> {
         segment: &Segment<C>,
         _geometry: &dyn Geometry<Chart = C>,
     ) -> Option<Intersection<C>> {
-        let mut segment = segment.in_chart(self.home_chart);
-        if let Some(phi) = self.centroid_azimuth {
-            segment = segment.with_azimuth_near(phi);
-        }
-
-        let spatial = |v: &Vector4<f64>| Vector3::new(v[1], v[2], v[3]);
-        let [c0, c1, c2, c3] = segment.hermite_coefficients();
-        let (c1, c2, c3) = (spatial(&c1), spatial(&c2), spatial(&c3));
-        let n = &self.normal;
-        let plane = [
-            n.dot(&(spatial(&c0) - self.vertices[0])),
-            n.dot(&c1),
-            n.dot(&c2),
-            n.dot(&c3),
-        ];
-        // A segment running within a plane parallel to the triangle never crosses it.
-        let along = c1.norm() + c2.norm() + c3.norm();
-        if plane[1].abs() + plane[2].abs() + plane[3].abs() <= 1e-12 * n.norm() * along {
-            return None;
-        }
-
-        for s in cubic_roots_in_unit_interval(plane) {
-            let q = segment.position(s);
-            let (u, v) = self.barycentric(&spatial(&q.vector));
-            if inside(u, v) {
-                let [a, b, c] = &self.vertices;
-                let point = (1.0 - u - v) * a + u * b + v * c;
-                return Some(Intersection {
-                    uv: self.uv_at(u, v),
-                    intersection_point: Point::new(
-                        q[0],
-                        point[0],
-                        point[1],
-                        point[2],
-                        self.home_chart,
-                    ),
-                    s,
-                });
-            }
-        }
-        None
+        let hit = self.hit(&HomeCurve::new(segment, self.home_chart))?;
+        let point = Point::new_from_vector(hit.point, self.home_chart);
+        Some(Intersection {
+            uv: self.uv_at(hit.u, hit.v),
+            intersection_point: point,
+            s: hit.s,
+        })
     }
 
     fn color_at_uv(
@@ -340,7 +502,6 @@ mod tests {
     use crate::rendering::light::color::Color;
     use crate::rendering::texture::CheckerMapper;
     use approx::assert_abs_diff_eq;
-    use std::f64::consts::PI;
     use std::sync::Arc;
 
     /// Right triangle in the plane z = 5 with legs of length 2 along x and y.
@@ -639,6 +800,359 @@ mod tests {
                 .unwrap()
                 .expect("must hit");
             assert_eq!(radiance.as_vector(), expected.as_vector());
+        }
+    }
+
+    /// Culling must never change a result: randomized comparisons against the unculled test.
+    mod culling {
+        use super::*;
+        use crate::geometry::coordinates::conversion::CartesianConvertible;
+        use crate::geometry::atlases::spherical::SphericalChart;
+        use crate::geometry::coordinates::spherical::RotatedSpherical;
+        use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
+
+        /// SplitMix64: a small deterministic generator for the randomized tests.
+        pub(super) struct Random(u64);
+
+        impl Random {
+            pub fn new(seed: u64) -> Random {
+                Random(seed)
+            }
+
+            fn next(&mut self) -> u64 {
+                self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+                let mut z = self.0;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+                z ^ (z >> 31)
+            }
+
+            pub fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
+                lo + (hi - lo) * (self.next() >> 11) as f64 / (1u64 << 53) as f64
+            }
+
+            pub fn vector(&mut self, scale: &Vector3<f64>) -> Vector3<f64> {
+                Vector3::new(
+                    self.uniform(-1.0, 1.0) * scale[0],
+                    self.uniform(-1.0, 1.0) * scale[1],
+                    self.uniform(-1.0, 1.0) * scale[2],
+                )
+            }
+
+            pub fn chance(&mut self, p: f64) -> bool {
+                self.uniform(0.0, 1.0) < p
+            }
+        }
+
+        pub(super) fn rotated(rotation: f64) -> SphericalChart {
+            SphericalChart::Rotated(RotatedSpherical { rotation })
+        }
+
+        fn step<C: GeometryChart>(x: Vector3<f64>, v: Vector3<f64>, t: f64, chart: C) -> Step<C> {
+            let x = Point::new(t, x[0], x[1], x[2], chart);
+            Step {
+                x,
+                p: FourVector::new(1.0, v[0], v[1], v[2], x),
+                t,
+                step: 0,
+            }
+        }
+
+        /// A random segment from `q0`: straight (constant coordinate velocity) or strongly
+        /// curved (end velocities off the chord by up to three times its length).
+        pub(super) fn random_segment<C: GeometryChart>(
+            random: &mut Random,
+            geometry: &dyn Geometry<Chart = C>,
+            chart: C,
+            q0: Vector3<f64>,
+            length: &Vector3<f64>,
+        ) -> Segment<C> {
+            let q1 = q0 + random.vector(length);
+            let h = random.uniform(0.5, 2.0);
+            let chord = (q1 - q0) / h;
+            let (v0, v1) = if random.chance(0.3) {
+                (chord, chord)
+            } else {
+                let bend = 3.0 * chord.norm().max(length.norm() / h);
+                let mut off = || random.vector(&Vector3::repeat(bend));
+                (chord + off(), chord + off())
+            };
+            let t0 = random.uniform(-5.0, 5.0);
+            Segment::new(
+                &step(q0, v0, t0, chart),
+                &step(q1, v1, t0 + h, chart),
+                geometry,
+            )
+        }
+
+        /// Random small triangle around a point of the curve (or near it), in the home chart,
+        /// its azimuth (if any) given on a random branch. Some are tiny and right on the curve.
+        pub(super) fn random_triangle<C: GeometryChart>(
+            random: &mut Random,
+            curve: &HomeCurve,
+            home_chart: C,
+            size: &Vector3<f64>,
+        ) -> Triangle<C> {
+            loop {
+                let s = random.uniform(-0.2, 1.2);
+                let [c0, c1, c2, c3] = &curve.coefficients;
+                let q = c0 + s * (c1 + s * (c2 + s * c3));
+                let mut centre = Vector3::new(q[1], q[2], q[3]);
+                let size = if random.chance(0.3) {
+                    0.01 * size
+                } else {
+                    *size
+                };
+                if random.chance(0.5) {
+                    centre += 2.0 * random.vector(&size);
+                }
+                if let Some(i) = curve.azimuth {
+                    centre[i] += 2.0 * PI * (random.uniform(-2.0, 3.0).floor());
+                }
+                let vertex = |random: &mut Random| {
+                    let v = centre + random.vector(&size);
+                    Point::new(0.0, v[0], v[1], v[2], home_chart)
+                };
+                let vertices = [vertex(random), vertex(random), vertex(random)];
+                if let Ok(triangle) = Triangle::new(vertices, checker(), 0.0) {
+                    return triangle;
+                }
+            }
+        }
+
+        /// A random segment and its curve in a random home chart: Cartesian, or spherical with
+        /// the segment in the unrotated chart and the home chart rotated by 0 or 90 degrees, the
+        /// segment often near the unrotated chart's poles or across the azimuth's branch cut.
+        pub(super) enum Case {
+            Cartesian(Segment<CartesianChart>),
+            Spherical(Segment<SphericalChart>, SphericalChart),
+        }
+
+        pub(super) fn random_case(random: &mut Random) -> Case {
+            if random.chance(0.4) {
+                let q0 = random.vector(&Vector3::repeat(10.0));
+                let segment = random_segment(
+                    random,
+                    &EuclideanSpace::new(),
+                    CartesianChart::Cartesian,
+                    q0,
+                    &Vector3::repeat(3.0),
+                );
+                return Case::Cartesian(segment);
+            }
+            let theta = if random.chance(0.3) {
+                random.uniform(0.005, 0.15)
+            } else {
+                random.uniform(0.2, PI - 0.2)
+            };
+            let phi = if random.chance(0.4) {
+                PI + random.uniform(-0.3, 0.3)
+            } else {
+                random.uniform(-PI, PI)
+            } + 2.0 * PI * random.uniform(-2.0, 3.0).floor();
+            let q0 = Vector3::new(random.uniform(3.0, 15.0), theta, phi);
+            let segment = random_segment(
+                random,
+                &Schwarzschild::new(2.0, 1e-4),
+                rotated(0.0),
+                q0,
+                &Vector3::new(1.5, 0.1, 0.4),
+            );
+            let home = if random.chance(0.5) {
+                rotated(0.0)
+            } else {
+                rotated(90.0)
+            };
+            Case::Spherical(segment, home)
+        }
+
+        pub(super) const CARTESIAN_SIZE: Vector3<f64> = Vector3::new(0.6, 0.6, 0.6);
+        pub(super) const SPHERICAL_SIZE: Vector3<f64> = Vector3::new(0.6, 0.06, 0.06);
+
+        fn bits(hit: Option<TriangleHit>) -> Option<[u64; 7]> {
+            hit.map(|h| {
+                [
+                    h.s, h.u, h.v, h.point[0], h.point[1], h.point[2], h.point[3],
+                ]
+                .map(f64::to_bits)
+            })
+        }
+
+        /// Compare culled and unculled hits of 20 random triangles with `curve`; count the hits
+        /// and the culled triangles.
+        fn compare<C: GeometryChart>(
+            random: &mut Random,
+            curve: &HomeCurve,
+            home: C,
+            size: &Vector3<f64>,
+            counts: &mut (usize, usize),
+        ) {
+            for _ in 0..20 {
+                let triangle = random_triangle(random, curve, home, size);
+                let reference = triangle.hit_without_culling(curve);
+                assert_eq!(bits(triangle.hit(curve)), bits(reference));
+                counts.0 += reference.is_some() as usize;
+                let turned = curve.hull_turned(triangle.curve_turns(curve));
+                counts.1 += !triangle.bounds.overlaps(&turned) as usize;
+            }
+        }
+
+        /// Hits with and without the bounding box test agree bit for bit.
+        #[test]
+        fn culled_hits_equal_unculled_hits() {
+            let mut random = Random::new(162);
+            let mut counts = (0, 0);
+            for _ in 0..5000 {
+                match random_case(&mut random) {
+                    Case::Cartesian(segment) => {
+                        let home = CartesianChart::Cartesian;
+                        let curve = HomeCurve::new(&segment, home);
+                        compare(&mut random, &curve, home, &CARTESIAN_SIZE, &mut counts);
+                    }
+                    Case::Spherical(segment, home) => {
+                        let curve = HomeCurve::new(&segment, home);
+                        compare(&mut random, &curve, home, &SPHERICAL_SIZE, &mut counts);
+                    }
+                }
+            }
+            let (hits, culled) = counts;
+            println!("{hits} hits, {culled} of 100000 triangles culled");
+            assert!(hits > 5000 && culled > 20000);
+        }
+
+        /// Rays passing just outside an edge, within the barycentric tolerance, hit the triangle
+        /// and must not be culled by its bounding box: the box has slack beyond that tolerance.
+        #[test]
+        fn hits_within_the_edge_tolerance_are_not_culled() {
+            let geometry = EuclideanSpace::new();
+            let triangle = triangle();
+            for (x, y) in [(1.0, -5e-13), (-5e-13, 1.0), (2.0 + 5e-13, 0.0)] {
+                let (start, end) = segment((x, y, 0.0), (x, y, 10.0));
+                let curve = HomeCurve::new(
+                    &Segment::new(&start, &end, &geometry),
+                    CartesianChart::Cartesian,
+                );
+                assert!(triangle.hit_without_culling(&curve).is_some());
+                assert_eq!(
+                    bits(triangle.hit(&curve)),
+                    bits(triangle.hit_without_culling(&curve))
+                );
+            }
+        }
+
+        /// The hull of the Bézier control points contains the whole curve.
+        #[test]
+        fn the_hull_contains_the_curve() {
+            let mut random = Random::new(7);
+            for _ in 0..3000 {
+                let curve = match random_case(&mut random) {
+                    Case::Cartesian(segment) => HomeCurve::new(&segment, CartesianChart::Cartesian),
+                    Case::Spherical(segment, home) => HomeCurve::new(&segment, home),
+                };
+                let hull = curve.hull();
+                let scale = (hull.max - hull.min).amax() + hull.min.amax().max(hull.max.amax());
+                let hull = hull.expanded(1e-12 * scale);
+                let [c0, c1, c2, c3] = &curve.coefficients;
+                for k in 0..=2000 {
+                    let s = k as f64 / 2000.0;
+                    let q = c0 + s * (c1 + s * (c2 + s * c3));
+                    let q = Vector3::new(q[1], q[2], q[3]);
+                    assert!(
+                        (0..3).all(|i| hull.min[i] <= q[i] && q[i] <= hull.max[i]),
+                        "{q:?} at s = {s} outside {hull:?}"
+                    );
+                }
+            }
+        }
+
+        /// Segments and triangles for timing: segments of rays anywhere out to r = 60 in the
+        /// unrotated spherical chart, small triangles clustered near r = 8 in the chart rotated by
+        /// 90 degrees, so that every intersection needs a chart transition.
+        pub(super) fn benchmark_scene(
+            segments: usize,
+            triangles: usize,
+        ) -> (Vec<Segment<SphericalChart>>, Vec<Triangle<SphericalChart>>) {
+            let mut random = Random::new(2026);
+            let geometry = Schwarzschild::new(2.0, 1e-4);
+            let segments = (0..segments)
+                .map(|_| {
+                    let q0 = Vector3::new(
+                        random.uniform(3.0, 60.0),
+                        random.uniform(0.2, PI - 0.2),
+                        random.uniform(-PI, PI),
+                    );
+                    let length = Vector3::new(1.0, 0.05, 0.05);
+                    random_segment(&mut random, &geometry, rotated(0.0), q0, &length)
+                })
+                .collect();
+            let home = rotated(90.0);
+            let triangles = (0..triangles)
+                .map(|_| {
+                    loop {
+                        let centre =
+                            Vector3::new(8.0, 0.0, 0.0) + random.vector(&Vector3::repeat(3.0));
+                        let vertex = |random: &mut Random| {
+                            let v = centre + random.vector(&Vector3::repeat(0.3));
+                            let v = Point::new_cartesian(0.0, v[0], v[1], v[2]);
+                            SphericalChart::point_from_cartesian(home, &v)
+                        };
+                        let vertices = [
+                            vertex(&mut random),
+                            vertex(&mut random),
+                            vertex(&mut random),
+                        ];
+                        if let Ok(triangle) = Triangle::new(vertices, checker(), 0.0) {
+                            break triangle;
+                        }
+                    }
+                })
+                .collect();
+            (segments, triangles)
+        }
+
+        /// Times `intersect` over all segments and returns the seconds and the number of hits.
+        pub(super) fn time<T>(
+            segments: &[T],
+            intersect: impl Fn(&T) -> Option<f64>,
+        ) -> (f64, usize) {
+            let start = std::time::Instant::now();
+            let hits = segments
+                .iter()
+                .filter(|segment| std::hint::black_box(intersect(segment)).is_some())
+                .count();
+            (start.elapsed().as_secs_f64(), hits)
+        }
+
+        /// Timing, not a test: `cargo test --release culling_speedup -- --ignored --nocapture`.
+        #[test]
+        #[ignore]
+        fn culling_speedup() {
+            let (segments, triangles) = benchmark_scene(20000, 100);
+            let home = rotated(90.0);
+            let nearest = |hits: &mut dyn Iterator<Item = Option<TriangleHit>>| {
+                hits.flatten().map(|hit| hit.s).min_by(f64::total_cmp)
+            };
+            let (unculled, unculled_hits) =
+                time(&segments, |segment| {
+                    nearest(&mut triangles.iter().map(|triangle| {
+                        triangle.hit_without_culling(&HomeCurve::new(segment, home))
+                    }))
+                });
+            let (culled, culled_hits) = time(&segments, |segment| {
+                nearest(
+                    &mut triangles
+                        .iter()
+                        .map(|triangle| triangle.hit(&HomeCurve::new(segment, home))),
+                )
+            });
+            assert_eq!(unculled_hits, culled_hits);
+            println!(
+                "{} segments x {} triangles: unculled {unculled:.3} s, bounding boxes {culled:.3} s \
+                 ({:.1}x)",
+                segments.len(),
+                triangles.len(),
+                unculled / culled
+            );
         }
     }
 

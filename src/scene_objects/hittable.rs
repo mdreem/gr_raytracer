@@ -101,12 +101,6 @@ impl<C: GeometryChart> Segment<C> {
             2.0 * (q0 - q1) + m0 + m1,
         ]
     }
-
-    /// The point at segment parameter `s` on the Hermite curve.
-    pub fn position(&self, s: f64) -> Point<C> {
-        let [c0, c1, c2, c3] = self.hermite_coefficients();
-        Point::new_from_vector(c0 + s * (c1 + s * (c2 + s * c3)), self.chart())
-    }
 }
 
 pub struct ColorComputationData<'a, C: Chart + CartesianConvertible> {
