@@ -262,11 +262,30 @@ pub enum GeometryType {
     HyperSphere {
         radius: f64,
     },
+    /// A flat closed universe: the cube of side `size` centred at `centre` (default the origin)
+    /// with opposite faces glued, by translation or, for the z faces, as `kind` says (see
+    /// `FlatQuotientKind`). The camera must be inside the cube, and objects should be: each is
+    /// seen in every copy of the cube. Rays travel `max_distance` (default eight cube sides),
+    /// up to the end of the integration step that gets there; one that has hit nothing by then
+    /// shows black.
+    FlatQuotient {
+        kind: FlatQuotientKind,
+        size: f64,
+        #[serde(default)]
+        centre: (f64, f64, f64),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_distance: Option<f64>,
+    },
 }
 
+/// Cube sides a ray in a `FlatQuotient` travels by default.
+const DEFAULT_FLAT_QUOTIENT_DISTANCE: f64 = 8.0;
+
 use crate::geometry::geometry::RenderableGeometry;
+use crate::geometry::quotient::QuotientSpace;
 use crate::geometry::spacetimes::euclidean::EuclideanSpace;
 use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
+pub use crate::geometry::spacetimes::flat_quotient::FlatQuotientKind;
 use crate::geometry::spacetimes::hypersphere::HyperSphere;
 use crate::geometry::spacetimes::kerr::Kerr;
 use crate::geometry::spacetimes::kerr_bl::KerrBL;
@@ -292,6 +311,17 @@ impl GeometryType {
                 horizon_epsilon,
             } => Box::new(KerrBL::new(*radius, *a, *horizon_epsilon)),
             GeometryType::HyperSphere { radius } => Box::new(HyperSphere { radius: *radius }),
+            GeometryType::FlatQuotient {
+                kind,
+                size,
+                centre,
+                max_distance,
+            } => Box::new(QuotientSpace::flat(
+                *kind,
+                *size,
+                nalgebra::Vector3::new(centre.0, centre.1, centre.2),
+                max_distance.unwrap_or(DEFAULT_FLAT_QUOTIENT_DISTANCE * size),
+            )),
         }
     }
 }

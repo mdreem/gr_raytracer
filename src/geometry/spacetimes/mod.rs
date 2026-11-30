@@ -5,6 +5,7 @@
 
 pub mod euclidean;
 pub mod euclidean_spherical;
+pub mod flat_quotient;
 pub mod hypersphere;
 pub mod kerr;
 pub mod kerr_bl;

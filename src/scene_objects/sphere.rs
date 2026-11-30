@@ -163,6 +163,7 @@ mod tests {
     use super::*;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::point::Point;
+    use crate::geometry::quotient::Walls;
     use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::rendering::light::color::Color;
     use crate::rendering::texture::CheckerMapper;
@@ -178,6 +179,7 @@ mod tests {
             p: FourVector::new(1.0, 0.0, 0.0, 0.0, p),
             t: 0.0,
             step: 0,
+            walls: Walls::NONE,
         }
     }
 

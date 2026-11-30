@@ -31,7 +31,7 @@ use crate::scene_objects::objects::Objects;
 use crate::scene_objects::triangle_validation::{self, DEFAULT_FLATNESS_TOLERANCE};
 use crate::scene_objects::triangles::{Triangle, TriangleMesh};
 use crate::{configuration, scene_objects};
-use log::{debug, info};
+use log::{debug, info, warn};
 use nalgebra::Vector3;
 use std::f64::consts::PI;
 use std::io::Write;
@@ -484,6 +484,7 @@ where
                 let texture_mapper_sphere =
                     get_texture_mapper(&mut texture_mapper_factory, texture)?;
 
+                warn_if_outside_domain(geometry, camera_position.chart, radius, position);
                 let sphere = scene_objects::sphere::Sphere::new(
                     radius,
                     texture_mapper_sphere,
@@ -707,6 +708,44 @@ where
     scene.curved_star_membership = opts.curved_star_membership || curved_star_membership_config;
     scene.star_magnification_cap = magnification_cap_config.unwrap_or(f64::INFINITY);
     Ok(scene)
+}
+
+/// In a quotient space, warn if a sphere reaches outside the fundamental domain, checked at 26
+/// points of its surface: rays meet copies of it only in the copies of the domain they pass
+/// through (see `triangle_validation`).
+fn warn_if_outside_domain<G: Geometry>(
+    geometry: &G,
+    chart: G::Chart,
+    radius: f64,
+    (x, y, z): (f64, f64, f64),
+) {
+    let Some(quotient) = geometry.quotient() else {
+        return;
+    };
+    let mut outside: f64 = 0.0;
+    for i in -1..=1 {
+        for j in -1..=1 {
+            for k in -1..=1 {
+                let direction = Vector3::new(i as f64, j as f64, k as f64);
+                if direction == Vector3::zeros() {
+                    continue;
+                }
+                let p = Vector3::new(x, y, z) + radius * direction.normalize();
+                let point = G::Chart::point_from_cartesian(
+                    chart,
+                    &Point::new_cartesian(0.0, p.x, p.y, p.z),
+                );
+                outside = outside.max(-quotient.domain().depth(&quotient.embed(&point)));
+            }
+        }
+    }
+    if outside > 0.0 {
+        warn!(
+            "The sphere of radius {radius} at ({x}, {y}, {z}) reaches outside the fundamental \
+             domain of the quotient space (by {outside:.3e}); near the domain's edges some of \
+             its copies are missed: move it inside"
+        );
+    }
 }
 
 fn get_texture_mapper(

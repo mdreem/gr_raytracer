@@ -8,6 +8,7 @@
 use crate::geometry::coordinates::chart::GeometryChart;
 use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::geometry::GeodesicSolver;
+use crate::geometry::quotient::Walls;
 use crate::rendering::integration::hermite::hermite_coefficients;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::integration::state::get_position;
@@ -153,6 +154,7 @@ impl<C: CartesianConvertible> DenseRaySegment<C> {
             p: self.solver.momentum_from_state(&state),
             t: self.output.start_time + fraction * self.output.step_size,
             step: self.step,
+            walls: Walls::NONE,
         })
     }
 }

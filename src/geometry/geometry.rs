@@ -6,6 +6,7 @@ use crate::geometry::coordinates::cartesian::CartesianChart;
 use crate::geometry::coordinates::chart::{Chart, GeometryChart};
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::point::Point;
+use crate::geometry::quotient::Quotient;
 use crate::geometry::tetrad::Tetrad;
 use crate::rendering::error::RaytracerError;
 use crate::rendering::integration::runge_kutta::OdeFunction;
@@ -170,6 +171,11 @@ pub trait Geometry: HasChart + InnerProduct + SupportQuantities + Signature + Sy
     /// at `position`, with the north pole at (1, 0, 0, 0). Triangles are then checked against
     /// geodesic triangles instead of the flat triangles of the Cartesian view. `None` elsewhere.
     fn unit_three_sphere_embedding(&self, _position: &Point<Self::Chart>) -> Option<Vector4<f64>> {
+        None
+    }
+    /// Where space is a quotient of a cover (`QuotientSpace`): its fundamental domain and face
+    /// pairings, by which the integrator keeps rays in the domain. `None` elsewhere.
+    fn quotient(&self) -> Option<&dyn Quotient<Self::Chart>> {
         None
     }
     /// Return the invariants along a geodesic, e.g. E and L_z.

@@ -1,8 +1,10 @@
 use crate::geometry::atlases::Atlas;
+use crate::geometry::coordinates::chart::GeometryChart;
 use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
+use crate::geometry::quotient::Walls;
 use crate::rendering::error::RaytracerError;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
@@ -38,6 +40,7 @@ fn step_at_intersection<C: CartesianConvertible>(
     Step {
         t: s * y_start.t + t * y_end.t,
         step: y_start.step,
+        walls: Walls::NONE,
         x: intersection_point,
         p: FourVector::new(
             s * y_start.p[0] + t * y_end.p[0],
@@ -53,6 +56,27 @@ fn step_at_intersection<C: CartesianConvertible>(
 const SAME_HIT: f64 = 1e-9;
 /// Bound on the hits looked for within one segment.
 const MAX_HITS_PER_SEGMENT: usize = 16;
+
+/// The copies of a segment that `Objects::segments` returns, in order: without a heap allocation
+/// for the common segment that crossed no walls.
+pub(crate) struct SegmentCopies<C: GeometryChart> {
+    first: Segment<C>,
+    more: Vec<Segment<C>>,
+}
+
+impl<C: GeometryChart> SegmentCopies<C> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Segment<C>> {
+        std::iter::once(&self.first).chain(&self.more)
+    }
+
+    pub(crate) fn get(&self, copy: usize) -> &Segment<C> {
+        if copy == 0 {
+            &self.first
+        } else {
+            &self.more[copy - 1]
+        }
+    }
+}
 
 pub struct Objects<'a, G: Geometry> {
     geometry: &'a G,
@@ -107,15 +131,13 @@ impl<'a, G: Geometry> Objects<'a, G> {
         )
     }
 
-    /// The colours of the first `max_hits` hits along the segment, nearest first.
-    fn hits(
+    /// The segment from `y_start` to `y_end` in the chart of the end, once for each copy of the
+    /// fundamental domain it passes through if it crossed walls of a quotient space.
+    pub(crate) fn segments(
         &self,
         y_start: &Step<G::Chart>,
         y_end: &Step<G::Chart>,
-        frequency: &RayFrequencyData,
-        remaining_steps: &[Step<G::Chart>],
-        max_hits: usize,
-    ) -> Result<Vec<Radiance>, RaytracerError> {
+    ) -> SegmentCopies<G::Chart> {
         // Right after a chart switch the two ends of a segment are in different charts. Express
         // the start in the end's chart, so that objects interpolate within one chart.
         let aligned_start;
@@ -125,38 +147,79 @@ impl<'a, G: Geometry> Objects<'a, G> {
         } else {
             y_start
         };
+        match self.geometry.quotient() {
+            Some(quotient) if !y_end.walls.is_empty() => {
+                let mut copies = quotient
+                    .copies(y_start, y_end)
+                    .into_iter()
+                    .map(|(start, end)| Segment::new(&start, &end, self.geometry));
+                SegmentCopies {
+                    first: copies.next().expect("a step is in at least one copy"),
+                    more: copies.collect(),
+                }
+            }
+            _ => SegmentCopies {
+                first: Segment::new(y_start, y_end, self.geometry),
+                more: Vec::new(),
+            },
+        }
+    }
 
+    /// The nearest hit beyond segment parameter `after` over all objects and all `segments`,
+    /// which are copies of one step: the object's index, the copy's index and the hit. The
+    /// object hit nearest wins; the first one given on ties.
+    pub(crate) fn nearest_hit(
+        &self,
+        segments: &SegmentCopies<G::Chart>,
+        after: f64,
+    ) -> Option<(usize, usize, Intersection<G::Chart>)> {
+        let mut nearest: Option<(usize, usize, Intersection<G::Chart>)> = None;
+        for (copy, segment) in segments.iter().enumerate() {
+            for (index, hittable) in self.objects.iter().enumerate() {
+                if let Some(intersection) = hittable.intersects_after(segment, self.geometry, after)
+                    && nearest
+                        .as_ref()
+                        .is_none_or(|(_, _, nearest)| intersection.s < nearest.s)
+                {
+                    nearest = Some((index, copy, intersection));
+                }
+            }
+        }
+        nearest
+    }
+
+    /// The colours of the first `max_hits` hits along the segment, nearest first.
+    fn hits(
+        &self,
+        y_start: &Step<G::Chart>,
+        y_end: &Step<G::Chart>,
+        frequency: &RayFrequencyData,
+        remaining_steps: &[Step<G::Chart>],
+        max_hits: usize,
+    ) -> Result<Vec<Radiance>, RaytracerError> {
         let redshift_computer = RedshiftComputer::new(self.geometry);
-        let segment = Segment::new(y_start, y_end, self.geometry);
+        let segments = self.segments(y_start, y_end);
         let mut colors = Vec::new();
         let mut after = f64::NEG_INFINITY;
         while colors.len() < max_hits {
-            // The object hit nearest along the segment wins; the first one given on ties.
-            let mut nearest = None;
-            for hittable in &self.objects {
-                if let Some(intersection_data) =
-                    hittable.intersects_after(&segment, self.geometry, after)
-                    && nearest
-                        .as_ref()
-                        .is_none_or(|(_, nearest): &(_, Intersection<_>)| {
-                            intersection_data.s < nearest.s
-                        })
-                {
-                    nearest = Some((hittable, intersection_data));
-                }
-            }
-            let Some((hittable, intersection_data)) = nearest else {
+            let Some((index, copy, intersection_data)) = self.nearest_hit(&segments, after) else {
                 break;
             };
+            let hittable = &self.objects[index];
+            let segment = segments.get(copy);
             after = intersection_data.s + SAME_HIT;
 
             // Exact atlas transition, not via the Cartesian view.
             let hit_point = intersection_data.intersection_point;
             let intersection_point = hit_point
                 .chart
-                .transition_point(&hit_point, y_start.x.chart);
-            let intersection_step =
-                step_at_intersection(y_start, y_end, intersection_point, intersection_data.s);
+                .transition_point(&hit_point, segment.chart());
+            let intersection_step = step_at_intersection(
+                &segment.start,
+                &segment.end,
+                intersection_point,
+                intersection_data.s,
+            );
             let emitter_energy = hittable.energy_of_emitter(self.geometry, &intersection_step)?;
             let redshift = redshift_computer
                 .compute_redshift_from_energies(emitter_energy, frequency.observer_energy);
@@ -238,6 +301,7 @@ mod tests {
         let step_start = Step {
             t: 0.0,
             step: 0,
+            walls: Walls::NONE,
             x: Point::new_cartesian(0.0, 0.0, 0.0, -3.0),
             p: FourVector::new(
                 1.0,
@@ -250,6 +314,7 @@ mod tests {
         let step_end = Step {
             t: 100.0,
             step: 1000,
+            walls: Walls::NONE,
             x: Point::new_cartesian(0.0, 0.0, 0.0, 3.0),
             p: FourVector::new(1.0, 0.0, 0.0, 0.0, Point::new_cartesian(0.0, 0.0, 0.0, 3.0)),
         };
@@ -265,6 +330,7 @@ mod tests {
         let step_start = Step {
             t: 0.0,
             step: 0,
+            walls: Walls::NONE,
             x: Point::new_cartesian(0.0, 0.0, 0.0, -3.0),
             p: FourVector::new(
                 1.0,
@@ -277,6 +343,7 @@ mod tests {
         let step_end = Step {
             t: 100.0,
             step: 1000,
+            walls: Walls::NONE,
             x: Point::new_cartesian(0.0, 0.0, 0.0, 0.0),
             p: FourVector::new(1.0, 0.0, 0.0, 0.0, Point::new_cartesian(0.0, 0.0, 0.0, 0.0)),
         };
@@ -340,6 +407,7 @@ mod tests {
         let step_start = Step {
             t: 0.0,
             step: 0,
+            walls: Walls::NONE,
             x: Point::new_spherical(0.0, 6.0, std::f64::consts::FRAC_PI_2 - 0.3, 0.0),
             p: FourVector::new(
                 1.0,
@@ -352,6 +420,7 @@ mod tests {
         let step_end = Step {
             t: 1.0,
             step: 1,
+            walls: Walls::NONE,
             x: Point::new_spherical(0.0, 6.0, std::f64::consts::FRAC_PI_2 + 0.3, 0.0),
             p: FourVector::new(
                 1.0,
@@ -460,6 +529,7 @@ mod tests {
             p: FourVector::new(1.0, d[1], d[2], d[3], x),
             t,
             step,
+            walls: Walls::NONE,
         };
         (step(start, 0.0, 0), step(end, 0.5, 1))
     }

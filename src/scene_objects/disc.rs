@@ -263,6 +263,7 @@ mod tests {
     use super::*;
     use crate::geometry::coordinates::cartesian::CartesianChart;
     use crate::geometry::four_vector::FourVector;
+    use crate::geometry::quotient::Walls;
     use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::spacetimes::kerr::Kerr;
     use crate::rendering::light::color::Color;
@@ -302,12 +303,14 @@ mod tests {
                 p,
                 t: 0.0,
                 step: 0,
+                walls: Walls::NONE,
             },
             &Step {
                 x: end,
                 p,
                 t: 1.0,
                 step: 1,
+                walls: Walls::NONE,
             },
             geometry,
         )
@@ -386,12 +389,14 @@ mod tests {
                 p: FourVector::new(1.0, 0.0, 0.0, m0, Point::new_cartesian(0.0, x, 0.0, z0)),
                 t: 0.0,
                 step: 0,
+                walls: Walls::NONE,
             },
             &Step {
                 x: Point::new_cartesian(0.0, x, 0.0, z1),
                 p: FourVector::new(1.0, 0.0, 0.0, m1, Point::new_cartesian(0.0, x, 0.0, z1)),
                 t: 1.0,
                 step: 1,
+                walls: Walls::NONE,
             },
             &EuclideanSpace::new(),
         )
