@@ -183,13 +183,17 @@ impl<C: GeometryChart> Hittable<C> for Disc {
         let int_p1 = q / a;
         let int_p2 = c / q;
 
-        let mut points = vec![0.0, 1.0];
+        // The interval's ends and up to two turning points, without a heap allocation per step.
+        let mut points = [0.0, 1.0, 0.0, 0.0];
+        let mut count = 2;
         for tp in [int_p1, int_p2] {
             if tp.is_finite() && tp > 0.0 && tp < 1.0 {
-                points.push(tp);
+                points[count] = tp;
+                count += 1;
             }
         }
-        points.sort_by(f64::total_cmp);
+        let points = &mut points[..count];
+        points.sort_unstable_by(f64::total_cmp);
 
         for window in points.windows(2) {
             let p1 = window[0];

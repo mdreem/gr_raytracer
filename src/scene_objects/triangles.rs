@@ -235,7 +235,7 @@ impl<C: GeometryChart> Triangle<C> {
             return None;
         }
 
-        for s in cubic_roots_in_unit_interval(plane) {
+        for &s in cubic_roots_in_unit_interval(plane).iter() {
             let [c0, c1, c2, c3] = &coefficients;
             let q = c0 + s * (c1 + s * (c2 + s * c3));
             let (u, v) = self.barycentric(&spatial(&q));
@@ -278,11 +278,12 @@ fn inside(u: f64, v: f64) -> bool {
 /// points, so every piece is monotone and holds at most one root, then refines each bracketed
 /// root to machine precision. A root of even multiplicity (the curve touching the plane without
 /// crossing it) is found only if it is hit exactly.
-pub(crate) fn cubic_roots_in_unit_interval([c0, c1, c2, c3]: [f64; 4]) -> Vec<f64> {
+pub(crate) fn cubic_roots_in_unit_interval([c0, c1, c2, c3]: [f64; 4]) -> Roots {
     let f = |s: f64| c0 + s * (c1 + s * (c2 + s * c3));
     let df = |s: f64| c1 + s * (2.0 * c2 + s * 3.0 * c3);
 
-    let mut breaks = vec![0.0, 1.0];
+    let mut breaks = [0.0, 1.0, 0.0, 0.0];
+    let mut count = 2;
     // Turning points: roots of 3 c3 s^2 + 2 c2 s + c1, solved without cancellation
     // (https://people.csail.mit.edu/bkph/articles/Quadratics.pdf). The quadratic may degenerate;
     // the non-finite roots that produces are skipped.
@@ -292,13 +293,18 @@ pub(crate) fn cubic_roots_in_unit_interval([c0, c1, c2, c3]: [f64; 4]) -> Vec<f6
         let q = -0.5 * (b + discriminant.sqrt().copysign(b));
         for turning_point in [q / a, c / q] {
             if turning_point.is_finite() && turning_point > 0.0 && turning_point < 1.0 {
-                breaks.push(turning_point);
+                breaks[count] = turning_point;
+                count += 1;
             }
         }
     }
-    breaks.sort_by(f64::total_cmp);
+    let breaks = &mut breaks[..count];
+    breaks.sort_unstable_by(f64::total_cmp);
 
-    let mut roots = Vec::new();
+    let mut roots = Roots {
+        values: [0.0; 3],
+        count: 0,
+    };
     for window in breaks.windows(2) {
         let (lo, hi) = (window[0], window[1]);
         let (f_lo, f_hi) = (f(lo), f(hi));
@@ -311,6 +317,28 @@ pub(crate) fn cubic_roots_in_unit_interval([c0, c1, c2, c3]: [f64; 4]) -> Vec<f6
         }
     }
     roots
+}
+
+/// The at most three roots of a cubic, stored inline: root finding runs for every segment near
+/// a triangle, so it avoids the heap.
+pub(crate) struct Roots {
+    values: [f64; 3],
+    count: usize,
+}
+
+impl Roots {
+    fn push(&mut self, root: f64) {
+        self.values[self.count] = root;
+        self.count += 1;
+    }
+}
+
+impl std::ops::Deref for Roots {
+    type Target = [f64];
+
+    fn deref(&self) -> &[f64] {
+        &self.values[..self.count]
+    }
 }
 
 /// The root of `f` in (lo, hi), where f changes sign: Newton steps, falling back to bisection
@@ -752,10 +780,7 @@ mod tests {
         // Roots outside [0, 1), and none at all.
         assert!(cubic_roots_in_unit_interval([-2.0, 2.0, 0.0, 0.0]).is_empty());
         assert!(cubic_roots_in_unit_interval([1.0, 0.0, 1.0, 0.0]).is_empty());
-        assert_eq!(
-            cubic_roots_in_unit_interval([0.0, 1.0, 0.0, 0.0]),
-            vec![0.0]
-        );
+        assert_eq!(*cubic_roots_in_unit_interval([0.0, 1.0, 0.0, 0.0]), [0.0]);
     }
 
     #[test]
