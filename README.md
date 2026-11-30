@@ -31,7 +31,7 @@ See the [image gallery](https://dreevich.dev/gr_raytracer-gallery/) for more ren
 
 ## Features
 
-- Multi-geometry ray tracing: `Euclidean`, `EuclideanSpherical`, `Schwarzschild`, `Kerr` (Kerr-Schild), `KerrBL` (Boyer-Lindquist), `HyperSphere` (the closed static universe R x S^3), `FlatQuotient` (flat closed universes: the 3-torus, the half-turn space and a non-orientable one), and `SphericalQuotient` (the Poincare dodecahedral space, the quaternionic space and lens spaces).
+- Multi-geometry ray tracing: `Euclidean`, `EuclideanSpherical`, `Schwarzschild`, `Kerr` (Kerr-Schild), `KerrBL` (Boyer-Lindquist), `HyperSphere` (the closed static universe R x S^3), `FlatQuotient` (flat closed universes: the 3-torus, the half-turn space and a non-orientable one), `SphericalQuotient` (the Poincare dodecahedral space, the quaternionic space and lens spaces), `Hyperbolic` (the open universe R x H^3), and `HyperbolicQuotient` (the Seifert-Weber space).
 - Geodesic integration with RKF45; `KerrBL` uses separated equations of motion via Carter's constant (therefore faster than `Kerr`).
 - Relativistic shading effects: gravitational and Doppler redshift plus relativistic beaming.
 - Physically motivated emission: black-body spectrum integration in CIE XYZ.
@@ -366,6 +366,39 @@ hits.
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --config-file scene-definitions/poincare-self-portrait.toml render --filename=poincare-forward.hdr
 # 50 degrees right and 15 up.
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=0.9009 --phi=-0.3365 --psi=0.2139 --config-file scene-definitions/poincare-self-portrait.toml render --filename=poincare-diagonal.hdr
+```
+
+### Hyperbolic space and the Seifert-Weber space
+
+The `Hyperbolic` geometry is the static universe R x H^3 with curvature radius `radius`, in the Poincare
+ball: the Cartesian view (camera position, vertices) is the unit ball, its boundary the sphere at infinity, and
+the point at distance `d` from the origin in direction `n` is at `tanh(d / 2R) n`. Light runs along diameters
+and circular arcs meeting the unit sphere at right angles. Rays escape once they are `escape_distance`
+(default 20, in units of R; it replaces `--max-radius`) from the origin and show the celestial texture at the
+point at infinity they head for. Objects shrink exponentially with distance: a ball of radius `r` at distance
+`d` has the apparent angular radius `a` with `sin a = sinh(r / R) / sinh(d / R)`.
+
+`scene-definitions/hyperbolic-planets.toml` puts the camera at the eye of the self-portrait figure, on a
+planet below, with four planets of radius 0.3 R at 1, 2, 3 and 4 R ahead along the horizon, against the sky:
+their angular radii are 15.0, 4.8, 1.7 and 0.64 degrees, against 17.5, 8.6, 5.7 and 4.3 in flat space.
+
+The `HyperbolicQuotient` geometry closes hyperbolic space up; `SeifertWeber` is the regular hyperbolic
+dodecahedron with dihedral angles of 72 degrees (inradius 0.9964 R, five around each edge), opposite faces
+glued with three tenths of a turn, one face facing +z. `scene-definitions/seifert-weber-self-portrait.toml`
+puts a planet of 0.45 R at the centre of the dodecahedron and the figure on top, the camera at its eye; its
+copies tile hyperbolic space, smaller and smaller. Rays travel `max_distance`, by default 12 R: copies shrink
+and neighbouring rays separate like `e^d`, so beyond that the image is sub-pixel and no longer converges;
+about half the rays hit nothing by then and show black. A ray costs about 4 microseconds per R on one core.
+`scripts/meshes/generate_s3_self_portrait.py --space hyperbolic` and `--space seifert-weber` regenerate the
+meshes, the latter with `--map` to preview a view.
+
+```sh
+# The planets: ahead (forward +z, image up -y), and 50 degrees right and 15 up.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --config-file scene-definitions/hyperbolic-planets.toml render --filename=hyperbolic-planets-forward.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=0.9009 --phi=-0.3365 --psi=0.2139 --config-file scene-definitions/hyperbolic-planets.toml render --filename=hyperbolic-planets-diagonal.hdr
+# The Seifert-Weber space, from the eye above the planet.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,-0.393344,0 --config-file scene-definitions/seifert-weber-self-portrait.toml render --filename=seifert-weber-forward.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,-0.393344,0 --theta=0.9009 --phi=-0.3365 --psi=0.2139 --config-file scene-definitions/seifert-weber-self-portrait.toml render --filename=seifert-weber-diagonal.hdr
 ```
 
 ### Kerr spin animation

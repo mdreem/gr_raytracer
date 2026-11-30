@@ -1197,6 +1197,95 @@ mod tests {
         );
     }
 
+    /// The hyperbolic scenes build from their committed meshes; every triangle of the
+    /// Seifert-Weber scene lies inside the dodecahedron, and the camera must too.
+    #[test]
+    fn the_hyperbolic_scenes_build_and_validate_cleanly() {
+        use crate::cli::cli::App;
+        use crate::geometry::geometry::RenderableGeometry;
+        use crate::geometry::spacetimes::hyperbolic::Hyperbolic;
+        use clap::Parser;
+        let load = |file: &str| -> RenderConfig {
+            let path = format!("{}/scene-definitions/{file}", env!("CARGO_MANIFEST_DIR"));
+            toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let opts = App::try_parse_from(["gr_raytracer", "render"])
+            .unwrap()
+            .global_opts;
+        let triangles_of = |config: &RenderConfig| -> Vec<Triangle<PoincareBallChart>> {
+            let mut triangles = Vec::new();
+            for object in &config.objects {
+                let configuration::ObjectsConfig::TriangleMesh {
+                    path, home_chart, ..
+                } = object
+                else {
+                    panic!("expected only meshes");
+                };
+                for t in obj::load(path).unwrap() {
+                    let geometry = Hyperbolic {
+                        radius: 1.0,
+                        escape_distance: 20.0,
+                    };
+                    triangles.push(
+                        triangle_from_config(
+                            &geometry,
+                            PoincareBallChart::Ball,
+                            t.vertices,
+                            t.uvs,
+                            home_chart,
+                        )
+                        .unwrap(),
+                    );
+                }
+            }
+            triangles
+        };
+
+        let config = load("hyperbolic-planets.toml");
+        let configuration::GeometryType::Hyperbolic { radius, .. } = config.geometry_type else {
+            panic!("expected plain hyperbolic space");
+        };
+        let geometry = Hyperbolic {
+            radius,
+            escape_distance: 20.0,
+        };
+        assert_eq!(triangles_of(&config).len(), 42432);
+        let camera = Point::new(0.0, 0.0, 0.0, 0.0, PoincareBallChart::Ball);
+        let velocity =
+            resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+        assert!(create_scene(&geometry, camera, velocity, opts.clone(), config).is_ok());
+
+        let config = load("seifert-weber-self-portrait.toml");
+        let configuration::GeometryType::HyperbolicQuotient {
+            kind,
+            radius,
+            max_distance,
+        } = config.geometry_type
+        else {
+            panic!("expected a hyperbolic quotient");
+        };
+        let geometry =
+            crate::geometry::quotient::QuotientSpace::hyperbolic(kind, radius, max_distance);
+        let triangles: Vec<_> = triangles_of(&config)
+            .into_iter()
+            .map(|t| (t, DEFAULT_FLATNESS_TOLERANCE))
+            .collect();
+        let validation = triangle_validation::validate(&geometry, &triangles);
+        assert!(!validation.has_warnings(), "{validation:?}");
+        let camera = Point::new(0.0, 0.0, -0.393344, 0.0, PoincareBallChart::Ball);
+        let velocity =
+            resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+        assert!(create_scene(&geometry, camera, velocity, opts.clone(), config.clone()).is_ok());
+        // 0.6 in the ball is 1.39 R from the centre, beyond the face facing +z.
+        let outside = Point::new_cartesian(0.0, 0.0, 0.0, 0.6);
+        let mut sink = Vec::new();
+        assert!(
+            geometry
+                .render_ray(0, 0, opts, config, outside, &mut sink)
+                .is_err()
+        );
+    }
+
     /// The example scene builds: its triangles get their home charts and textures.
     #[test]
     fn the_triangle_example_scene_builds() {
