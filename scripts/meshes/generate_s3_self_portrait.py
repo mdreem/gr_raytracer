@@ -28,7 +28,7 @@ every vertex is placed on S^3 first (planet and head as exact geodesic
 spheres, body parts in normal coordinates around the eye) and then projected.
 
 Output (default directory resources/s3-self-portrait/, committed, 2.5 MB):
-  planet.obj, head.obj (outer shell), helmet.obj (inner shell, the darker
+  planet.obj, head.obj (outer shell), helmet.obj (inner shell, the magenta
   lining seen from inside), torso.obj (a boxy superellipsoid set back behind
   the head), legs.obj (two capsules); fine enough that facets stay below
   about half a pixel at 640 x 640, and far below the flatness tolerance
@@ -42,7 +42,8 @@ And the textures:
   hair.png    an azimuthal map centred on the back of the head, its rim the
               edge of the face opening: brown hair whose strands spiral out of
               a crown whorl, skin below the nape hairline.
-  helmet.png  the dark padded inside of the head.
+  helmet.png  the padded inside of the head, magenta so it stands apart from
+              hair, skin, clothes and planet.
   shirt.png, trousers.png  striped clothing, so the curvature reads.
 
 Usage:
@@ -441,7 +442,7 @@ def hair_texture(path, opening, size=1024):
 def helmet_texture(path, size=256):
     u, v = np.meshgrid(np.arange(size) / size, np.arange(size) / size)
     quilt = 0.5 + 0.5 * np.cos(2 * np.pi * 12 * (u + v)) * np.cos(2 * np.pi * 12 * (u - v))
-    rgb = np.array([45, 38, 34]) * (0.7 + 0.3 * quilt[..., None])
+    rgb = np.array([225, 30, 200]) * (0.75 + 0.25 * quilt[..., None])
     save(path, rgb)
 
 
