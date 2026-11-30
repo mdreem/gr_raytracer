@@ -289,14 +289,11 @@ mod tests {
     use super::*;
     use crate::geometry::atlases::Atlas;
     use crate::geometry::geometry::{Geometry, InnerProduct};
-    use crate::geometry::quotient::Quotient;
-    use crate::rendering::error::RaytracerError;
+    use crate::geometry::quotient::{Quotient, testing};
     use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator, Step};
     use crate::rendering::light::color::Color;
-    use crate::rendering::light::radiance::Radiance;
     use crate::rendering::ray::Ray;
     use crate::rendering::texture::CheckerMapper;
-    use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
     use crate::scene_objects::objects::Objects;
     use crate::scene_objects::triangles::{Triangle, TriangleMesh};
     use StereographicChart::{WithNorthPole, WithSouthPole};
@@ -770,22 +767,14 @@ mod tests {
             .collect()
     }
 
-    /// The first object hit within `max_distance` and the distance to it, the time coordinate
-    /// there.
+    /// The first object hit within `max_distance` and the distance to it.
     fn first_hit<G: Geometry<Chart = StereographicChart>>(
         geometry: &G,
         objects: &Objects<G>,
         ray: &Ray<StereographicChart>,
         max_distance: f64,
     ) -> Option<(usize, f64)> {
-        let steps = integrate(geometry, ray);
-        steps.windows(2).find_map(|pair| {
-            let segments = objects.segments(&pair[0], &pair[1]);
-            let (index, copy, hit) = objects.nearest_hit(&segments, f64::NEG_INFINITY)?;
-            let segment = segments.get(copy);
-            let t = segment.start.x[0] + hit.s * (segment.end.x[0] - segment.start.x[0]);
-            (t <= max_distance).then_some((index, t))
-        })
+        testing::first_hit(objects, &integrate(geometry, ray), max_distance)
     }
 
     /// A small marker and a larger triangle beside it, seen from the north pole in the copies of
@@ -861,100 +850,6 @@ mod tests {
         triangles
     }
 
-    /// The image g T of an object T of the quotient's domain in S^3, for the tiling: a ray meets
-    /// it where the ray moved by g^-1 meets T.
-    ///
-    /// Triangles flat in a stereographic chart are not carried onto triangles flat in a chart by
-    /// the rotations of S^3 (they are Moebius maps of the charts), so copies built from moved
-    /// vertices differ from the images by the triangles' flatness deviation, up to 1e-3 R for the
-    /// triangles here, and the comparison would be blurred by that much.
-    struct Image {
-        inner: TriangleMesh<StereographicChart>,
-        to_copy: Matrix4<f64>,
-        /// The image's centre on S^3 and the angle within which it lies around it.
-        centre: Vector4<f64>,
-        reach: f64,
-    }
-
-    impl Image {
-        fn pulled_back(
-            &self,
-            segment: &Segment<StereographicChart>,
-            geometry: &dyn Geometry<Chart = StereographicChart>,
-        ) -> Option<Segment<StereographicChart>> {
-            let (a, b) = (
-                unit_embedding(&segment.start.x),
-                unit_embedding(&segment.end.x),
-            );
-            if a.angle(&self.centre).min(b.angle(&self.centre)) > self.reach + a.angle(&b) {
-                return None;
-            }
-            let back = self.to_copy.transpose();
-            let cover = HyperSphere { radius: RADIUS };
-            let moved = |step: &Step<StereographicChart>| Step {
-                x: cover.move_point(&back, &step.x),
-                p: cover.move_vector(&back, &step.p),
-                ..step.clone()
-            };
-            let (start, end) = (moved(&segment.start), moved(&segment.end));
-            let chart = end.x.chart.best_chart(&end.x);
-            Some(Segment::new(
-                &start.in_chart(chart),
-                &end.in_chart(chart),
-                geometry,
-            ))
-        }
-    }
-
-    impl Hittable<StereographicChart> for Image {
-        fn intersects(
-            &self,
-            segment: &Segment<StereographicChart>,
-            geometry: &dyn Geometry<Chart = StereographicChart>,
-        ) -> Option<Intersection<StereographicChart>> {
-            self.intersects_after(segment, geometry, f64::NEG_INFINITY)
-        }
-
-        fn intersects_after(
-            &self,
-            segment: &Segment<StereographicChart>,
-            geometry: &dyn Geometry<Chart = StereographicChart>,
-            after: f64,
-        ) -> Option<Intersection<StereographicChart>> {
-            let pulled = self.pulled_back(segment, geometry)?;
-            let hit = self.inner.intersects_after(&pulled, geometry, after)?;
-            let cover = HyperSphere { radius: RADIUS };
-            Some(Intersection {
-                intersection_point: cover.move_point(&self.to_copy, &hit.intersection_point),
-                ..hit
-            })
-        }
-
-        fn color_at_uv(
-            &self,
-            data: &ColorComputationData<StereographicChart>,
-            geometry: &dyn Geometry<Chart = StereographicChart>,
-        ) -> Result<Radiance, RaytracerError> {
-            self.inner.color_at_uv(data, geometry)
-        }
-
-        fn energy_of_emitter(
-            &self,
-            geometry: &dyn Geometry<Chart = StereographicChart>,
-            step: &Step<StereographicChart>,
-        ) -> Result<f64, RaytracerError> {
-            self.inner.energy_of_emitter(geometry, step)
-        }
-
-        fn temperature_of_emitter(
-            &self,
-            point: &Point<StereographicChart>,
-            geometry: &dyn Geometry<Chart = StereographicChart>,
-        ) -> Result<f64, RaytracerError> {
-            self.inner.temperature_of_emitter(point, geometry)
-        }
-    }
-
     /// Rays in the quotient space against rays in S^3 (no quotient) with the images of the scene
     /// placed by all of `tiling`'s elements: how many first hits differ in the object or the
     /// distance, and how many rays hit something.
@@ -986,11 +881,14 @@ mod tests {
             wrapped.add_object(Box::new(mesh));
             for g in tiling {
                 let [inner] = <[_; 1]>::try_from(meshes(triangles)).ok().unwrap();
-                tiled.add_object(Box::new(Image {
-                    inner,
+                tiled.add_object(Box::new(testing::Image {
+                    inner: Box::new(inner),
+                    cover: sphere.clone(),
                     to_copy: left_matrix(g),
+                    from_copy: left_matrix(&conjugate(g)),
                     centre: *g,
                     reach: 0.45,
+                    distance: |a, b| a.angle(b),
                 }));
                 tiled_object.push(index);
             }

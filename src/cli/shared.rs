@@ -2,6 +2,7 @@ use crate::cli::cli::GlobalOpts;
 use crate::configuration::{HomeChartConfig, RenderConfig, TextureConfig};
 use crate::geometry::atlases::Atlas;
 use crate::geometry::atlases::kerr::KerrChart;
+use crate::geometry::atlases::poincare_ball::PoincareBallChart;
 use crate::geometry::atlases::spherical::SphericalChart;
 use crate::geometry::atlases::stereographic::StereographicChart;
 use crate::geometry::coordinates::boyer_lindquist::BoyerLindquistData;
@@ -229,6 +230,14 @@ impl NamedChart for StereographicChart {
         } else {
             StereographicChart::WithSouthPole
         }
+    }
+}
+
+/// The Poincare ball is hyperbolic space's only chart, so the automatic home chart is the only
+/// one; no configuration names it.
+impl NamedChart for PoincareBallChart {
+    fn named(_config: &HomeChartConfig, _reference: Self) -> Option<Self> {
+        None
     }
 }
 

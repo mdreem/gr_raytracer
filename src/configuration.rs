@@ -289,6 +289,29 @@ pub enum GeometryType {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_distance: Option<f64>,
     },
+    /// The static open universe R x H^3, hyperbolic space of curvature radius `radius`. The
+    /// Cartesian view (camera position, triangle vertices) is the Poincare ball: the unit ball,
+    /// its boundary the sphere at infinity, the point at distance d from the origin in direction n
+    /// at tanh(d / 2R) n. Rays escape once they are `escape_distance` (default 20, in units of R;
+    /// it replaces --max-radius) from the origin and show the celestial texture in the direction
+    /// of the point at infinity they head for.
+    Hyperbolic {
+        radius: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        escape_distance: Option<f64>,
+    },
+    /// A hyperbolic closed universe: R x H^3 of radius `radius`, as `Hyperbolic`, modulo the
+    /// group `kind` names (see `HyperbolicQuotientKind`); the fundamental domain is a polyhedron
+    /// around the origin of the Cartesian view, the camera must be inside it, and objects should
+    /// be. Rays travel `max_distance` (default 12 R: copies shrink and neighbouring rays separate
+    /// like e^d, so farther the image is sub-pixel and no longer converges); one that has hit
+    /// nothing by then shows black.
+    HyperbolicQuotient {
+        kind: HyperbolicQuotientKind,
+        radius: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_distance: Option<f64>,
+    },
 }
 
 /// Cube sides a ray in a `FlatQuotient` travels by default.
@@ -299,6 +322,8 @@ use crate::geometry::quotient::QuotientSpace;
 use crate::geometry::spacetimes::euclidean::EuclideanSpace;
 use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
 pub use crate::geometry::spacetimes::flat_quotient::FlatQuotientKind;
+use crate::geometry::spacetimes::hyperbolic::{DEFAULT_ESCAPE_DISTANCE, Hyperbolic};
+pub use crate::geometry::spacetimes::hyperbolic_quotient::HyperbolicQuotientKind;
 use crate::geometry::spacetimes::hypersphere::HyperSphere;
 use crate::geometry::spacetimes::kerr::Kerr;
 use crate::geometry::spacetimes::kerr_bl::KerrBL;
@@ -341,6 +366,18 @@ impl GeometryType {
                 radius,
                 max_distance,
             } => Box::new(QuotientSpace::spherical(*kind, *radius, *max_distance)),
+            GeometryType::Hyperbolic {
+                radius,
+                escape_distance,
+            } => Box::new(Hyperbolic {
+                radius: *radius,
+                escape_distance: escape_distance.unwrap_or(DEFAULT_ESCAPE_DISTANCE),
+            }),
+            GeometryType::HyperbolicQuotient {
+                kind,
+                radius,
+                max_distance,
+            } => Box::new(QuotientSpace::hyperbolic(*kind, *radius, *max_distance)),
         }
     }
 }

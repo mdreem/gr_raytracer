@@ -458,3 +458,160 @@ impl<G: CoverSpace> Geometry for QuotientSpace<G> {
         constants
     }
 }
+
+/// Helpers for comparing a quotient space with the explicit tiling of its cover.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use crate::geometry::atlases::Atlas;
+    use crate::rendering::light::radiance::Radiance;
+    use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
+    use crate::scene_objects::objects::Objects;
+
+    /// The image g T of an object T of a quotient's domain in its cover, for the tiling: a ray
+    /// meets it where the ray moved by g^-1 meets T.
+    ///
+    /// Objects of a curved cover cannot simply be copied: triangles flat in a conformal chart
+    /// (stereographic, Poincare ball) are not carried onto triangles flat in a chart by the
+    /// cover's isometries, which are Moebius maps of the charts, so copies built from moved
+    /// vertices would differ from the images by the triangles' flatness deviation.
+    pub(crate) struct Image<G: CoverSpace + Clone> {
+        pub inner: Box<dyn Hittable<G::Chart>>,
+        pub cover: G,
+        pub to_copy: Matrix4<f64>,
+        pub from_copy: Matrix4<f64>,
+        /// The image lies within `reach` of `centre`, a point of the model, as `distance`
+        /// measures; segments farther than their own length are skipped.
+        pub centre: Vector4<f64>,
+        pub reach: f64,
+        pub distance: fn(&Vector4<f64>, &Vector4<f64>) -> f64,
+    }
+
+    impl<G: CoverSpace + Clone> Image<G> {
+        fn pulled_back(
+            &self,
+            segment: &Segment<G::Chart>,
+            geometry: &dyn Geometry<Chart = G::Chart>,
+        ) -> Option<Segment<G::Chart>> {
+            let (a, b) = (
+                self.cover.embed(&segment.start.x),
+                self.cover.embed(&segment.end.x),
+            );
+            let near = (self.distance)(&a, &self.centre).min((self.distance)(&b, &self.centre));
+            if near > self.reach + (self.distance)(&a, &b) {
+                return None;
+            }
+            let moved = |step: &Step<G::Chart>| Step {
+                x: self.cover.move_point(&self.from_copy, &step.x),
+                p: self.cover.move_vector(&self.from_copy, &step.p),
+                ..step.clone()
+            };
+            let (start, end) = (moved(&segment.start), moved(&segment.end));
+            let chart = end.x.chart.best_chart(&end.x);
+            Some(Segment::new(
+                &start.in_chart(chart),
+                &end.in_chart(chart),
+                geometry,
+            ))
+        }
+    }
+
+    impl<G: CoverSpace + Clone> Hittable<G::Chart> for Image<G> {
+        fn intersects(
+            &self,
+            segment: &Segment<G::Chart>,
+            geometry: &dyn Geometry<Chart = G::Chart>,
+        ) -> Option<Intersection<G::Chart>> {
+            self.intersects_after(segment, geometry, f64::NEG_INFINITY)
+        }
+
+        fn intersects_after(
+            &self,
+            segment: &Segment<G::Chart>,
+            geometry: &dyn Geometry<Chart = G::Chart>,
+            after: f64,
+        ) -> Option<Intersection<G::Chart>> {
+            let pulled = self.pulled_back(segment, geometry)?;
+            let hit = self.inner.intersects_after(&pulled, geometry, after)?;
+            Some(Intersection {
+                intersection_point: self
+                    .cover
+                    .move_point(&self.to_copy, &hit.intersection_point),
+                ..hit
+            })
+        }
+
+        fn color_at_uv(
+            &self,
+            data: &ColorComputationData<G::Chart>,
+            geometry: &dyn Geometry<Chart = G::Chart>,
+        ) -> Result<Radiance, RaytracerError> {
+            self.inner.color_at_uv(data, geometry)
+        }
+
+        fn energy_of_emitter(
+            &self,
+            geometry: &dyn Geometry<Chart = G::Chart>,
+            step: &Step<G::Chart>,
+        ) -> Result<f64, RaytracerError> {
+            self.inner.energy_of_emitter(geometry, step)
+        }
+
+        fn temperature_of_emitter(
+            &self,
+            point: &Point<G::Chart>,
+            geometry: &dyn Geometry<Chart = G::Chart>,
+        ) -> Result<f64, RaytracerError> {
+            self.inner.temperature_of_emitter(point, geometry)
+        }
+    }
+
+    /// The first object hit along `steps` within `max_distance` and the distance to it, the
+    /// time coordinate there (rays forwards in time, g_tt = 1).
+    pub(crate) fn first_hit<G: Geometry>(
+        objects: &Objects<G>,
+        steps: &[Step<G::Chart>],
+        max_distance: f64,
+    ) -> Option<(usize, f64)> {
+        steps.windows(2).find_map(|pair| {
+            let segments = objects.segments(&pair[0], &pair[1]);
+            let (index, copy, hit) = objects.nearest_hit(&segments, f64::NEG_INFINITY)?;
+            let segment = segments.get(copy);
+            let t = segment.start.x[0] + hit.s * (segment.end.x[0] - segment.start.x[0]);
+            (t <= max_distance).then_some((index, t))
+        })
+    }
+
+    /// The group elements whose copies of the domain have their centre within `reach` of
+    /// `centre` (both points of the model, with the model's `distance`): found by walking across
+    /// the faces of the tiling from the domain itself, its centre `origin`. The group acts
+    /// freely, so copies are told apart by their centres, which lie at least the domain's
+    /// inradius apart.
+    pub(crate) fn tiling(
+        domain: &FundamentalDomain,
+        origin: &Vector4<f64>,
+        reach: f64,
+        distance: fn(&Vector4<f64>, &Vector4<f64>) -> f64,
+    ) -> Vec<Matrix4<f64>> {
+        let key = |centre: &Vector4<f64>| {
+            let scale = 1e-6 * centre.norm().max(1.0);
+            centre.map(|c| (c / scale).round() as i64)
+        };
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(key(origin));
+        let mut copies = vec![Matrix4::identity()];
+        let mut next = 0;
+        while next < copies.len() {
+            let copy = copies[next];
+            next += 1;
+            for face in domain.faces() {
+                let neighbour: Matrix4<f64> = copy * domain.faces()[face.paired_face].pairing;
+                let centre: Vector4<f64> = neighbour * origin;
+                if distance(&centre, origin) < reach && seen.insert(key(&centre)) {
+                    copies.push(neighbour);
+                }
+            }
+        }
+        copies
+    }
+}

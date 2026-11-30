@@ -6,6 +6,7 @@
 
 pub mod cartesian;
 pub mod kerr;
+pub mod poincare_ball;
 pub mod spherical;
 pub mod stereographic;
 
