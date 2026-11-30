@@ -929,6 +929,44 @@ mod tests {
         assert!(message.contains("no/such/mesh.obj"), "{message}");
     }
 
+    /// The 600-cell scene builds, with a stand-in for its generated mesh.
+    #[test]
+    fn the_600_cell_scene_builds() {
+        use crate::cli::cli::App;
+        use crate::geometry::spacetimes::hypersphere::HyperSphere;
+        use clap::Parser;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scene-definitions/s3-600-cell.toml"
+        );
+        let mut config: RenderConfig =
+            toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(matches!(
+            config.geometry_type,
+            configuration::GeometryType::HyperSphere { radius: 1.0 }
+        ));
+        let stand_in = std::env::temp_dir().join(format!("600-cell-{}.obj", std::process::id()));
+        std::fs::write(&stand_in, "v 0.1 0 0\nv 0 0.1 0\nv 0 0 0.1\nf 1 2 3\n").unwrap();
+        match &mut config.objects[..] {
+            [configuration::ObjectsConfig::TriangleMesh { path, .. }] => {
+                assert_eq!(path, "data/600-cell.obj");
+                *path = stand_in.to_str().unwrap().to_string();
+            }
+            _ => panic!("expected one TriangleMesh"),
+        }
+        let geometry = HyperSphere { radius: 1.0 };
+        let camera = Point::new(0.0, 0.0, 0.0, 0.0, StereographicChart::WithNorthPole);
+        let velocity =
+            resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+        let opts = App::try_parse_from(["gr_raytracer", "render"])
+            .unwrap()
+            .global_opts;
+        // Texture paths are relative to the repository root, where cargo runs the tests.
+        let scene = create_scene(&geometry, camera, velocity, opts, config);
+        std::fs::remove_file(&stand_in).unwrap();
+        assert!(scene.is_ok());
+    }
+
     /// The example scene builds: its triangles get their home charts and textures.
     #[test]
     fn the_triangle_example_scene_builds() {
