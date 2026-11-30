@@ -21,7 +21,7 @@ COLOURS = {"x": (235, 80, 60), "y": (90, 210, 90), "z": (80, 140, 245)}
 def rod(axis):
     a = "xyz".index(axis)
     b, c = [i for i in range(3) if i != a]
-    half = SIZE / 2 + 1e-6
+    half = SIZE / 2
     lines = []
     for j in range(SEGMENTS + 1):
         s = -half + 2 * half * j / SEGMENTS
