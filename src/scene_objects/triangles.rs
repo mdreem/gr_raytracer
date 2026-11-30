@@ -6,6 +6,7 @@ use crate::rendering::error::RaytracerError;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
 use crate::rendering::texture::{TextureMapHandle, UVCoordinates};
+use crate::scene_objects::bvh::{Aabb, Bvh};
 use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
 use nalgebra::{Vector3, Vector4};
 use std::f64::consts::PI;
@@ -18,48 +19,6 @@ const BARYCENTRIC_TOLERANCE: f64 = 1e-12;
 /// edge) and the rounding of the curve and its hull with a wide margin, so the box test never
 /// rejects a segment that the full test hits.
 const BOUNDS_TOLERANCE: f64 = 1e-9;
-
-/// Axis-aligned box in the spatial coordinates of a chart.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Aabb {
-    pub min: Vector3<f64>,
-    pub max: Vector3<f64>,
-}
-
-impl Aabb {
-    pub fn around(points: &[Vector3<f64>]) -> Aabb {
-        let mut bounds = Aabb {
-            min: points[0],
-            max: points[0],
-        };
-        for p in &points[1..] {
-            bounds.min = bounds.min.inf(p);
-            bounds.max = bounds.max.sup(p);
-        }
-        bounds
-    }
-
-    /// False if either box has a NaN bound: a curve that could not be transitioned hits nothing.
-    pub fn overlaps(&self, other: &Aabb) -> bool {
-        (0..3).all(|i| self.min[i] <= other.max[i] && other.min[i] <= self.max[i])
-    }
-
-    pub fn expanded(&self, margin: f64) -> Aabb {
-        let margin = Vector3::repeat(margin);
-        Aabb {
-            min: self.min - margin,
-            max: self.max + margin,
-        }
-    }
-
-    /// The box moved by `by` along `axis`.
-    pub fn shifted(&self, axis: usize, by: f64) -> Aabb {
-        let mut shifted = *self;
-        shifted.min[axis] += by;
-        shifted.max[axis] += by;
-        shifted
-    }
-}
 
 /// The Hermite curve of a segment in a home chart, ready to be intersected with the triangles
 /// there: transitioned once, its azimuth (if the chart has one) starting in [-pi, pi], and with the
@@ -234,7 +193,9 @@ impl<C: GeometryChart> Triangle<C> {
     }
 
     /// Hit of `curve` with the triangle, or `None`. Rejects the curve without solving if its hull
-    /// misses the triangle's bounding box, which never changes the result.
+    /// misses the triangle's bounding box, which never changes the result. `TriangleMesh` does the
+    /// same through its hierarchy.
+    #[cfg(test)]
     pub(crate) fn hit(&self, curve: &HomeCurve) -> Option<TriangleHit> {
         let turns = self.curve_turns(curve);
         if !self.bounds.overlaps(&curve.hull_turned(turns)) {
@@ -467,6 +428,8 @@ impl<C: GeometryChart> Triangle<C> {
 pub struct TriangleMesh<C: GeometryChart> {
     home_chart: C,
     triangles: Vec<Triangle<C>>,
+    /// Over the triangles' bounding boxes, azimuths around each centroid in [-pi, pi].
+    bvh: Bvh,
     texture_mapper: TextureMapHandle,
     /// The triangles are static emitters of constant temperature, like `Sphere`.
     temperature: f64,
@@ -485,16 +448,49 @@ impl<C: GeometryChart> TriangleMesh<C> {
         if triangles.iter().any(|t| t.home_chart != home_chart) {
             return Err("the triangles of a mesh must share their home chart".to_string());
         }
+        let bvh = Bvh::new(&triangles.iter().map(|t| t.bounds).collect::<Vec<_>>());
         Ok(TriangleMesh {
             home_chart,
             triangles,
+            bvh,
             texture_mapper,
             temperature,
         })
     }
 
-    /// The nearest hit of `curve` and the index of the triangle hit.
+    /// The nearest hit of `curve` and the index of the triangle hit. Only triangles whose
+    /// bounding box overlaps the curve's hull are solved for, found through the hierarchy.
+    ///
+    /// Each triangle sees the curve shifted by the whole turns that bring its start next to the
+    /// triangle's centroid (see `Triangle::hit`). Curve start and centroids lie in [-pi, pi], so
+    /// those are -1, 0 or 1 turns: query with the hull shifted by each, and solve a triangle
+    /// only in the query of its own shift. That is exactly the set of triangles `Triangle::hit`
+    /// does not cull.
     pub(crate) fn nearest_hit(&self, curve: &HomeCurve) -> Option<(usize, TriangleHit)> {
+        let turns: &[f64] = if curve.azimuth.is_some() {
+            &[-1.0, 0.0, 1.0]
+        } else {
+            &[0.0]
+        };
+        let mut best: Option<(usize, TriangleHit)> = None;
+        for &turn in turns {
+            let hull = curve.hull_turned(turn);
+            self.bvh.query(&hull, |i| {
+                let triangle = &self.triangles[i];
+                if triangle.curve_turns(curve) != turn {
+                    return;
+                }
+                if let Some(hit) = triangle.hit_turned(curve, turn) {
+                    best = nearest([(i, hit)].into_iter().chain(best));
+                }
+            });
+        }
+        best
+    }
+
+    /// `nearest_hit` testing every triangle in turn, with culling.
+    #[cfg(test)]
+    pub(crate) fn nearest_hit_linear(&self, curve: &HomeCurve) -> Option<(usize, TriangleHit)> {
         nearest(
             self.triangles
                 .iter()
@@ -1116,6 +1112,24 @@ mod tests {
             TriangleMesh::new(triangles, checker(), 0.0).unwrap()
         }
 
+        /// Compare the nearest hit of a random mesh around `curve`, found through its hierarchy,
+        /// with its triangles tested in turn, with and without culling. True if it is hit.
+        fn compare_mesh<C: GeometryChart>(
+            random: &mut Random,
+            curve: &HomeCurve,
+            home: C,
+            size: &Vector3<f64>,
+        ) -> bool {
+            let mesh = random_mesh(random, curve, home, size);
+            let hit = mesh.nearest_hit(curve);
+            assert_eq!(hit_bits(hit), hit_bits(mesh.nearest_hit_linear(curve)));
+            assert_eq!(
+                hit_bits(hit),
+                hit_bits(mesh.nearest_hit_without_culling(curve))
+            );
+            hit.is_some()
+        }
+
         /// The nearest hit of a mesh (index and hit) equals the nearest unculled hit of its
         /// triangles, bit for bit.
         #[test]
@@ -1123,27 +1137,18 @@ mod tests {
             let mut random = Random::new(2027);
             let mut hits = 0;
             for _ in 0..3000 {
-                let (culled, unculled) = match random_case(&mut random) {
+                let hit = match random_case(&mut random) {
                     Case::Cartesian(segment) => {
                         let home = CartesianChart::Cartesian;
                         let curve = HomeCurve::new(&segment, home);
-                        let mesh = random_mesh(&mut random, &curve, home, &CARTESIAN_SIZE);
-                        (
-                            mesh.nearest_hit(&curve),
-                            mesh.nearest_hit_without_culling(&curve),
-                        )
+                        compare_mesh(&mut random, &curve, home, &CARTESIAN_SIZE)
                     }
                     Case::Spherical(segment, home) => {
                         let curve = HomeCurve::new(&segment, home);
-                        let mesh = random_mesh(&mut random, &curve, home, &SPHERICAL_SIZE);
-                        (
-                            mesh.nearest_hit(&curve),
-                            mesh.nearest_hit_without_culling(&curve),
-                        )
+                        compare_mesh(&mut random, &curve, home, &SPHERICAL_SIZE)
                     }
                 };
-                assert_eq!(hit_bits(culled), hit_bits(unculled));
-                hits += unculled.is_some() as usize;
+                hits += hit as usize;
             }
             println!("{hits} of 3000 meshes hit");
             assert!(hits > 1000);
@@ -1256,7 +1261,13 @@ mod tests {
         #[test]
         #[ignore]
         fn culling_speedup() {
-            let (segments, triangles) = benchmark_scene(20000, 100);
+            for triangles in [3, 100, 1000] {
+                culling_speedup_with(triangles);
+            }
+        }
+
+        fn culling_speedup_with(triangles: usize) {
+            let (segments, triangles) = benchmark_scene(20000, triangles);
             let home = rotated(90.0);
             let nearest = |hits: &mut dyn Iterator<Item = Option<TriangleHit>>| {
                 hits.flatten().map(|hit| hit.s).min_by(f64::total_cmp)
@@ -1276,19 +1287,25 @@ mod tests {
             });
             let mesh = TriangleMesh::new(triangles.clone(), checker(), 0.0).unwrap();
             let (grouped, grouped_hits) = time(&segments, |segment| {
+                mesh.nearest_hit_linear(&HomeCurve::new(segment, home))
+                    .map(|(_, hit)| hit.s)
+            });
+            let (hierarchy, hierarchy_hits) = time(&segments, |segment| {
                 mesh.nearest_hit(&HomeCurve::new(segment, home))
                     .map(|(_, hit)| hit.s)
             });
             assert_eq!(unculled_hits, culled_hits);
             assert_eq!(unculled_hits, grouped_hits);
+            assert_eq!(unculled_hits, hierarchy_hits);
             println!(
-                "{} segments x {} triangles, {unculled_hits} hits: unculled {unculled:.3} s, \
-                 bounding boxes {culled:.3} s ({:.1}x), one transition per mesh {grouped:.3} s \
-                 ({:.1}x)",
+                "{} segments x {} triangles, {unculled_hits} hits: unculled {unculled:.3} s; \
+                 bounding boxes {culled:.3} s ({:.1}x); one transition per mesh {grouped:.3} s \
+                 ({:.1}x); hierarchy {hierarchy:.4} s ({:.0}x)",
                 segments.len(),
                 triangles.len(),
                 unculled / culled,
-                unculled / grouped
+                unculled / grouped,
+                unculled / hierarchy
             );
         }
     }

@@ -1,3 +1,4 @@
+pub mod bvh;
 pub mod disc;
 pub mod objects;
 
