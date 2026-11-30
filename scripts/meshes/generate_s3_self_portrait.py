@@ -73,6 +73,16 @@ There --map reads each grid ray's direction off the renderer's own camera
 marches it straight through the tiling of the cube, glued as --kind says. It
 prints the object each ray ends on, lower case in copies turned or mirrored
 by the z faces' gluing, and how many cubes away that copy is.
+
+The Poincare dodecahedral space (--space poincare). The 3-sphere's figure,
+eye at the north pole, on a smaller planet (0.05 R, dip 75 degrees) so that
+it reaches only 0.24 R below the eye, well inside the insphere of the
+dodecahedron (pi R / 10), and with the flat scenes' open head. Meshes go to
+resources/poincare-self-portrait/. --map forward|diagonal reads the ray
+directions off the renderer's camera as for flat space and follows each
+great circle for half a turn, carrying every sample into the dodecahedron by
+the inverse of the nearest of the 120 elements of I*; it prints the object
+and the ring of copies around the eye's dodecahedron it is in.
 """
 import argparse
 import os
@@ -281,9 +291,10 @@ def flat_twist(kind):
     }[kind]
 
 
-def flat_directions(renderer, n, view, kind, size, centre):
-    """The ray directions of an n x n grid of pixels, read off the renderer's own camera: the
-    first step of `render-ray` for each pixel, in a FlatQuotient without objects."""
+def renderer_directions(renderer, n, angles, geometry):
+    """The ray directions of an n x n grid of pixels, read off the renderer's own camera at the
+    origin of the Cartesian view: the first step of `render-ray` for each pixel, in a scene
+    without objects whose geometry is the TOML table `geometry`."""
     import subprocess
     import tempfile
 
@@ -292,10 +303,9 @@ def flat_directions(renderer, n, view, kind, size, centre):
         with open(scene, "w") as out:
             out.write(
                 "celestial_temperature = 0.0\nobjects = []\n[celestial_texture.BlackBody]\n"
-                f"beaming_exponent = 0.0\n[geometry_type.FlatQuotient]\nkind = \"{kind}\"\n"
-                f"size = {size}\ncentre = [{centre[0]}, {centre[1]}, {centre[2]}]\n"
+                f"beaming_exponent = 0.0\n{geometry}"
             )
-        theta, phi, psi = FLAT_VIEWS[view]
+        theta, phi, psi = angles
         csv = os.path.join(tmp, "ray.csv")
         directions = np.zeros((n, n, 3))
         for row in range(n):
@@ -309,6 +319,105 @@ def flat_directions(renderer, n, view, kind, size, centre):
                 steps = np.loadtxt(csv, delimiter=",", skiprows=1)
                 directions[row, col] = normalise(steps[1, 3:6] - steps[0, 3:6])
     return directions
+
+
+def flat_directions(renderer, n, view, kind, size, centre):
+    """`renderer_directions` in a FlatQuotient."""
+    geometry = (f"[geometry_type.FlatQuotient]\nkind = \"{kind}\"\nsize = {size}\n"
+                f"centre = [{centre[0]}, {centre[1]}, {centre[2]}]\n")
+    return renderer_directions(renderer, n, FLAT_VIEWS[view], geometry)
+
+
+# ---------------------------------------------------------------------------- Poincare space
+
+# The views of the Poincare scene, for the renderer's camera at the north pole: forward along +z,
+# through the face of the dodecahedron facing it, image up -y; and 50 degrees right and 15 up.
+POINCARE_VIEWS = {
+    "forward": ("0", "0", "0"),
+    "diagonal": ("0.9009", "-0.3365", "0.2139"),
+}
+POINCARE_RADIUS = 10.0
+
+
+def quaternion_product(a, b):
+    """Products of quaternions (w, x, y, z), broadcast over leading axes."""
+    w1, x1, y1, z1 = np.moveaxis(a, -1, 0)
+    w2, x2, y2, z2 = np.moveaxis(b, -1, 0)
+    return np.stack([
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+    ], axis=-1)
+
+
+def binary_icosahedral():
+    """The 120 elements of I*, turned as SphericalQuotientKind::PoincareDodecahedral turns them:
+    by a rotation about x that takes (0, 1, 1/phi), the direction of a face, to +z."""
+    import itertools
+
+    golden = (1 + 5 ** 0.5) / 2
+    elements = [s * np.eye(4)[a] for a in range(4) for s in (1, -1)]
+    elements += [np.array(signs) / 2 for signs in itertools.product((1, -1), repeat=4)]
+    values = (golden, 1.0, 1 / golden, 0.0)
+    for permutation in itertools.permutations(range(4)):
+        inversions = sum(permutation[i] > permutation[j] for i in range(4) for j in range(i + 1, 4))
+        if inversions % 2:
+            continue
+        for signs in itertools.product((1, -1), repeat=3):
+            element = np.zeros(4)
+            for slot, value in zip(permutation, values):
+                element[slot] = value / 2
+            for slot, sign in zip(permutation[:3], signs):
+                element[slot] *= sign
+            elements.append(element)
+    towards = np.array([0.0, 1.0, 1 / golden])
+    angle = np.arccos(towards[2] / np.linalg.norm(towards))
+    r = np.array([np.cos(angle / 2), np.sin(angle / 2), 0.0, 0.0])
+    conjugate = r * np.array([1, -1, -1, -1])
+    return np.array([quaternion_product(quaternion_product(r, g), conjugate) for g in elements])
+
+
+def poincare_composition(figure, directions, samples=40000):
+    """The object and the copy of the dodecahedron each ray from the eye ends on, along its great
+    circle over half a turn, after which it is back at the eye (-1 is in I*): each sample is
+    carried into the dodecahedron by the inverse of the group element nearest to it, the copy it
+    is in. Returns the object letters and each copy's ring around the north pole: 0 the eye's
+    own, 1 the 12 neighbours across the faces at 36 degrees, then those at 60, 72, 90, 108, 120,
+    144 and 180 degrees (8: centred on the antipode, the eye's own seen from behind)."""
+    group = binary_icosahedral()
+    rings = np.array([1.0, np.cos(np.pi / 5), 0.5, np.cos(2 * np.pi / 5), 0.0,
+                      -np.cos(2 * np.pi / 5), -0.5, -np.cos(np.pi / 5), -1.0])
+    s = np.linspace(0, np.pi, samples)[1:]
+    names = np.full(directions.shape[:2], " ", dtype="<U1")
+    copies = np.full(directions.shape[:2], " ", dtype="<U1")
+    for index in np.ndindex(directions.shape[:2]):
+        d = np.concatenate([[0.0], directions[index]])
+        x = np.cos(s)[:, None] * np.array([1.0, 0, 0, 0]) + np.sin(s)[:, None] * d
+        nearest = np.argmax(x @ group.T, axis=1)
+        inverse = group[nearest] * np.array([1, -1, -1, -1])
+        here = quaternion_product(inverse, x)
+        ahead = quaternion_product(inverse, np.vstack([x[1:], x[-1:]]))
+        candidates = []
+        for f, symbol in ((figure.planet_f, "P"), (figure.torso_f, "T"), (figure.legs_f, "L")):
+            a, b = f(here), f(ahead)
+            enter = np.nonzero((a > 0) & (b <= 0))[0]
+            if len(enter):
+                candidates.append((enter[0], symbol))
+        a, b = figure.head_f(here), figure.head_f(ahead)
+        cross = np.nonzero(np.sign(a) != np.sign(b))[0]
+        shell = [c for c in cross if not figure.in_opening(here[c : c + 1])[0]]
+        if shell:
+            c = shell[0]
+            candidates.append((c, "H" if a[c] > 0 else "i"))
+        if candidates:
+            k, symbol = min(candidates)
+            names[index] = symbol
+            copies[index] = str(np.argmin(np.abs(rings - group[nearest[k]][0])))
+        else:
+            names[index] = "."
+            copies[index] = "."
+    return names, copies
 
 
 def flat_composition(figure, directions, kind, size, centre, max_distance, ds=0.01):
@@ -611,18 +720,22 @@ def stripes_texture(path, colours, count, size=256, vertical=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--space", choices=["s3", "flat"], default="s3",
-                        help="the 3-sphere of radius R = 1, or flat space with the figure in "
-                             "the middle of a cube for FlatQuotient (default: %(default)s)")
-    parser.add_argument("--planet-radius", type=float, default=0.1,
+    parser.add_argument("--space", choices=["s3", "flat", "poincare"], default="s3",
+                        help="the 3-sphere of radius R = 1; flat space with the figure in the "
+                             "middle of a cube for FlatQuotient; or the 3-sphere with a figure "
+                             "inside the dodecahedron of the Poincare space (default: "
+                             "%(default)s)")
+    parser.add_argument("--planet-radius", type=float,
                         help="planet radius in units of R; in flat space only the proportions "
-                             "matter (default: %(default)s)")
+                             "matter (default: 0.1, poincare 0.05)")
     parser.add_argument("--dip", type=float,
                         help="the planet's horizon dip below the horizontal seen from the eye, "
-                             "in degrees; sets the eye height (default: 32, flat 75)")
+                             "in degrees; sets the eye height (default: 32, flat and poincare "
+                             "75)")
     parser.add_argument("--opening", type=float,
                         help="half-angle of the head's front opening in degrees; the view's "
-                             "corners are 61 degrees off its axis (default: 70, flat 115)")
+                             "corners are 61 degrees off its axis (default: 70, flat and "
+                             "poincare 115)")
     parser.add_argument("--cube", type=float, default=4.0,
                         help="flat: the side of the cube (default: %(default)s)")
     parser.add_argument("--fill", type=float, default=0.8,
@@ -630,28 +743,32 @@ def main():
                              "planet, as a fraction of the cube's side (default: %(default)s)")
     parser.add_argument("--resolution", type=float, default=1.0,
                         help="mesh resolution factor (default: %(default)s)")
-    parser.add_argument("--meshes", help="default resources/s3-self-portrait, flat "
-                                         "resources/flat-self-portrait")
+    parser.add_argument("--meshes", help="default resources/<space>-self-portrait")
     parser.add_argument("--textures", help="as --meshes")
     parser.add_argument("--map", help="print a composition map of this view and exit: "
-                                      f"{', '.join(sorted(VIEWS))}; flat "
+                                      f"{', '.join(sorted(VIEWS))}; flat and poincare "
                                       f"{', '.join(sorted(FLAT_VIEWS))}")
     parser.add_argument("--map-size", type=int, default=41)
     parser.add_argument("--kind", default="ThreeTorus",
                         choices=["ThreeTorus", "HalfTurn", "MirrorFlip"],
                         help="flat --map: how the cube's faces are glued (default: %(default)s)")
     parser.add_argument("--renderer", default="target/release/gr_raytracer",
-                        help="flat --map: the renderer whose camera gives the ray directions "
+                        help="flat and poincare --map: the renderer whose camera gives the ray "
+                             "directions "
                              "(default: %(default)s)")
     args = parser.parse_args()
     flat = args.space == "flat"
-    dip = args.dip if args.dip is not None else (75.0 if flat else 32.0)
-    opening = args.opening if args.opening is not None else (115.0 if flat else 70.0)
-    default_directory = "resources/flat-self-portrait" if flat else "resources/s3-self-portrait"
+    poincare = args.space == "poincare"
+    dip = args.dip if args.dip is not None else (32.0 if args.space == "s3" else 75.0)
+    planet_radius = args.planet_radius or (0.05 if poincare else 0.1)
+    opening = args.opening if args.opening is not None else (70.0 if args.space == "s3" else 115.0)
+    default_directory = f"resources/{args.space}-self-portrait"
     args.meshes = args.meshes or default_directory
-    args.textures = args.textures or default_directory
+    # The Poincare scene's hair, with the flat scenes' opening, is theirs.
+    args.textures = args.textures or (
+        "resources/flat-self-portrait" if poincare else default_directory)
 
-    figure = Figure(args.planet_radius, dip, opening, flat=flat)
+    figure = Figure(planet_radius, dip, opening, flat=flat)
     centre = None
     if flat:
         # Scale the figure to fill the cube and centre the cube on it: between the top of the
@@ -669,7 +786,14 @@ def main():
     if args.map:
         print("P planet, H back of the head (hair), "
               f"{'W' if flat else 'i'} inside of the head, T torso, L legs, ", end="")
-        if not flat:
+        if poincare:
+            geometry = ("[geometry_type.SphericalQuotient]\nkind = \"PoincareDodecahedral\"\n"
+                        f"radius = {POINCARE_RADIUS}\n")
+            directions = renderer_directions(args.renderer, args.map_size,
+                                             POINCARE_VIEWS[args.map], geometry)
+            names, copies = poincare_composition(figure, directions)
+            print(". nothing within half a great circle")
+        elif not flat:
             names = composition(figure, camera_directions(args.map_size, *VIEWS[args.map]))
             print(". nothing (back to the eye)")
         else:
@@ -684,6 +808,10 @@ def main():
         if flat:
             print("Copy each ray ends in: its largest offset from the camera's cube along the "
                   "axes, in cube sides")
+        if poincare:
+            print("Copy each ray ends in: its ring around the eye's dodecahedron, 1 the 12 "
+                  "across its faces, 8 the one centred on the antipode")
+        if flat or poincare:
             for row in copies:
                 print(" ".join(row))
         return
@@ -706,10 +834,10 @@ def main():
 
     os.makedirs(args.textures, exist_ok=True)
     hair_texture(os.path.join(args.textures, "hair.png"), figure.opening)
-    # Only the hair depends on the figure (on the opening); the flat scenes share the others with
-    # the 3-sphere's.
-    textures = ["hair"] if flat else ["planet", "hair", "helmet", "shirt", "trousers"]
-    if not flat:
+    # Only the hair depends on the figure (on the opening); the flat and Poincare scenes share the
+    # others with the 3-sphere's.
+    textures = ["hair"] if flat or poincare else ["planet", "hair", "helmet", "shirt", "trousers"]
+    if args.space == "s3":
         planet_texture(os.path.join(args.textures, "planet.png"))
         helmet_texture(os.path.join(args.textures, "helmet.png"))
         stripes_texture(os.path.join(args.textures, "shirt.png"),

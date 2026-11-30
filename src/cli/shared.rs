@@ -1126,6 +1126,68 @@ mod tests {
         }
     }
 
+    /// The Poincare self-portrait builds from its committed meshes, and every triangle passes
+    /// the checks, inside the dodecahedron in particular; a camera outside it is refused.
+    #[test]
+    fn the_poincare_self_portrait_builds_and_validates_cleanly() {
+        use crate::cli::cli::App;
+        use crate::geometry::geometry::RenderableGeometry;
+        use clap::Parser;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scene-definitions/poincare-self-portrait.toml"
+        );
+        let config: RenderConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let configuration::GeometryType::SphericalQuotient {
+            kind: configuration::SphericalQuotientKind::PoincareDodecahedral,
+            radius,
+            max_distance,
+        } = config.geometry_type
+        else {
+            panic!("expected the Poincare dodecahedral space");
+        };
+        let geometry = crate::geometry::quotient::QuotientSpace::spherical(
+            configuration::SphericalQuotientKind::PoincareDodecahedral,
+            radius,
+            max_distance,
+        );
+        assert!((geometry.max_distance - PI * radius).abs() < 1e-12);
+        let camera = Point::new(0.0, 0.0, 0.0, 0.0, StereographicChart::WithNorthPole);
+        let mut triangles = Vec::new();
+        for object in &config.objects {
+            let configuration::ObjectsConfig::TriangleMesh {
+                path, home_chart, ..
+            } = object
+            else {
+                panic!("expected only meshes");
+            };
+            for t in obj::load(path).unwrap() {
+                let triangle =
+                    triangle_from_config(&geometry, camera.chart, t.vertices, t.uvs, home_chart)
+                        .unwrap();
+                assert_eq!(triangle.home_chart(), StereographicChart::WithNorthPole);
+                triangles.push((triangle, DEFAULT_FLATNESS_TOLERANCE));
+            }
+        }
+        let validation = triangle_validation::validate(&geometry, &triangles);
+        assert!(!validation.has_warnings(), "{validation:?}");
+
+        let velocity =
+            resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+        let opts = App::try_parse_from(["gr_raytracer", "render"])
+            .unwrap()
+            .global_opts;
+        assert!(create_scene(&geometry, camera, velocity, opts.clone(), config.clone()).is_ok());
+        // 0.4 in the Cartesian view is 0.76 R from the north pole, beyond the dodecahedron.
+        let outside = Point::new_cartesian(0.0, 0.0, 0.0, 0.4);
+        let mut sink = Vec::new();
+        assert!(
+            geometry
+                .render_ray(0, 0, opts, config, outside, &mut sink)
+                .is_err()
+        );
+    }
+
     /// The example scene builds: its triangles get their home charts and textures.
     #[test]
     fn the_triangle_example_scene_builds() {

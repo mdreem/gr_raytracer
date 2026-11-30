@@ -31,7 +31,7 @@ See the [image gallery](https://dreevich.dev/gr_raytracer-gallery/) for more ren
 
 ## Features
 
-- Multi-geometry ray tracing: `Euclidean`, `EuclideanSpherical`, `Schwarzschild`, `Kerr` (Kerr-Schild), `KerrBL` (Boyer-Lindquist), `HyperSphere` (the closed static universe R x S^3), and `FlatQuotient` (flat closed universes: the 3-torus, the half-turn space and a non-orientable one).
+- Multi-geometry ray tracing: `Euclidean`, `EuclideanSpherical`, `Schwarzschild`, `Kerr` (Kerr-Schild), `KerrBL` (Boyer-Lindquist), `HyperSphere` (the closed static universe R x S^3), `FlatQuotient` (flat closed universes: the 3-torus, the half-turn space and a non-orientable one), and `SphericalQuotient` (the Poincare dodecahedral space, the quaternionic space and lens spaces).
 - Geodesic integration with RKF45; `KerrBL` uses separated equations of motion via Carter's constant (therefore faster than `Kerr`).
 - Relativistic shading effects: gravitational and Doppler redshift plus relativistic beaming.
 - Physically motivated emission: black-body spectrum integration in CIE XYZ.
@@ -340,6 +340,32 @@ gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-a
 # The same two views in the half-turn space.
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=3.1416 --phi=0 --psi=1.5708 --config-file scene-definitions/half-turn-self-portrait.toml render --filename=half-turn-forward.hdr
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=2.2407 --phi=-1.9073 --psi=-0.2139 --config-file scene-definitions/half-turn-self-portrait.toml render --filename=half-turn-diagonal.hdr
+```
+
+### Copies of yourself in the Poincare dodecahedral space
+
+The `SphericalQuotient` geometry is R x S^3 of radius `radius`, as `HyperSphere`, modulo a finite group of
+unit quaternions acting by left multiplication: `PoincareDodecahedral` the binary icosahedral group I* (the
+120 vertices of the 600-cell), `Quaternionic` the quaternion group Q8, `{ Lens = { p = 5 } }` the cyclic group
+of the lens space L(p, 1). The fundamental domain is the group's Dirichlet domain around the north pole, the
+origin of the Cartesian view: for I* a regular spherical dodecahedron of inradius `pi R / 10`, one face facing
++z, opposite faces glued with a tenth of a turn (for Q8 a cube, glued with a quarter turn). As in the flat
+case, rays are kept in the domain and objects inside it are seen in all copies. Where the group contains -1,
+as I* does, every ray is back where it started after `pi R`, which is the default `max_distance`.
+
+`scene-definitions/poincare-self-portrait.toml` puts the camera at the eye of the self-portrait figure, on a
+smaller planet, at the centre of the dodecahedron (radius 10). Ahead, through the face facing +z, the back of
+your own head is `pi R / 5` away, turned by 36 degrees; around it the copies across the other faces and
+further rings of copies; and a ray that misses them all comes back into your eye from behind, so the back of
+your own head, magnified, fills the background. `scripts/meshes/generate_s3_self_portrait.py --space
+poincare` regenerates the meshes and with `--map` previews which object in which ring of copies each ray
+hits.
+
+```sh
+# Ahead (forward +z, image up -y).
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --config-file scene-definitions/poincare-self-portrait.toml render --filename=poincare-forward.hdr
+# 50 degrees right and 15 up.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=0.9009 --phi=-0.3365 --psi=0.2139 --config-file scene-definitions/poincare-self-portrait.toml render --filename=poincare-diagonal.hdr
 ```
 
 ### Kerr spin animation
