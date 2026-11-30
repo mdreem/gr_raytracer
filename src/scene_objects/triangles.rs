@@ -1,6 +1,3 @@
-// Not yet configurable from a scene file.
-#![allow(dead_code)]
-
 use crate::geometry::coordinates::chart::GeometryChart;
 use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
@@ -8,7 +5,7 @@ use crate::geometry::spherical_coordinates_helper::azimuth_near;
 use crate::rendering::error::RaytracerError;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
-use crate::rendering::texture::UVCoordinates;
+use crate::rendering::texture::{TextureMapHandle, UVCoordinates};
 use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
 use nalgebra::{Vector3, Vector4};
 
@@ -36,16 +33,25 @@ pub struct Triangle<C: GeometryChart> {
     normal: Vector3<f64>,
     /// Azimuth of the centroid, for charts with an azimuth.
     centroid_azimuth: Option<f64>,
+    /// Texture coordinates of the vertices, interpolated barycentrically.
+    uvs: [[f64; 2]; 3],
+    texture_mapper: TextureMapHandle,
+    /// The triangle is a static emitter of constant temperature, like `Sphere`.
+    temperature: f64,
 }
 
 impl<C: GeometryChart> Triangle<C> {
     /// All vertices must be given in the same chart, which becomes the triangle's home chart.
-    /// Their time coordinates are ignored: the triangle is static in its home chart.
-    pub fn new(v1: Point<C>, v2: Point<C>, v3: Point<C>) -> Triangle<C> {
-        assert!(
-            v1.chart == v2.chart && v1.chart == v3.chart,
-            "triangle vertices must share one chart"
-        );
+    /// Their time coordinates are ignored: the triangle is static in its home chart. The texture
+    /// coordinates default to (0, 0), (1, 0) and (0, 1), so uv are the barycentric coordinates.
+    pub fn new(
+        [v1, v2, v3]: [Point<C>; 3],
+        texture_mapper: TextureMapHandle,
+        temperature: f64,
+    ) -> Result<Triangle<C>, String> {
+        if v1.chart != v2.chart || v1.chart != v3.chart {
+            return Err("triangle vertices must share one chart".to_string());
+        }
         let home_chart = v1.chart;
         let mut vertices = [v1, v2, v3].map(|p| Vector3::new(p[1], p[2], p[3]));
         // Vertices straddling the azimuth's branch cut would span the whole circle in
@@ -60,11 +66,39 @@ impl<C: GeometryChart> Triangle<C> {
         });
         let [a, b, c] = &vertices;
         let normal = (b - a).cross(&(c - a));
-        Self {
+        if !(normal.norm() > 0.0 && normal.iter().all(|n| n.is_finite())) {
+            return Err(format!(
+                "triangle vertices {vertices:?} in {home_chart:?} must span a triangle"
+            ));
+        }
+        Ok(Self {
             vertices,
             home_chart,
             normal,
             centroid_azimuth,
+            uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            texture_mapper,
+            temperature,
+        })
+    }
+
+    /// Texture coordinates of the three vertices.
+    pub fn with_uvs(mut self, uvs: [[f64; 2]; 3]) -> Self {
+        self.uvs = uvs;
+        self
+    }
+
+    pub fn home_chart(&self) -> C {
+        self.home_chart
+    }
+
+    /// Texture coordinates at barycentric coordinates (u, v).
+    fn uv_at(&self, u: f64, v: f64) -> UVCoordinates {
+        let [a, b, c] = &self.uvs;
+        let w = 1.0 - u - v;
+        UVCoordinates {
+            u: w * a[0] + u * b[0] + v * c[0],
+            v: w * a[1] + u * b[1] + v * c[1],
         }
     }
 
@@ -249,7 +283,7 @@ impl<C: GeometryChart> Hittable<C> for Triangle<C> {
                 let [a, b, c] = &self.vertices;
                 let point = (1.0 - u - v) * a + u * b + v * c;
                 return Some(Intersection {
-                    uv: UVCoordinates { u, v },
+                    uv: self.uv_at(u, v),
                     intersection_point: Point::new(
                         q[0],
                         point[0],
@@ -266,18 +300,26 @@ impl<C: GeometryChart> Hittable<C> for Triangle<C> {
 
     fn color_at_uv(
         &self,
-        _color_computation_data: &ColorComputationData<C>,
+        color_computation_data: &ColorComputationData<C>,
         _geometry: &dyn Geometry<Chart = C>,
     ) -> Result<Radiance, RaytracerError> {
-        todo!()
+        self.texture_mapper
+            .color_at_uv(
+                &color_computation_data.uv,
+                &color_computation_data.temperature_data,
+            )
+            .map(Radiance::from_straight)
     }
 
+    /// Energy of the photon as seen by a static observer at the hit, as for `Sphere`.
     fn energy_of_emitter(
         &self,
-        _geometry: &dyn Geometry<Chart = C>,
-        _step: &Step<C>,
+        geometry: &dyn Geometry<Chart = C>,
+        step: &Step<C>,
     ) -> Result<f64, RaytracerError> {
-        todo!()
+        let position = step.x;
+        let velocity = geometry.get_stationary_velocity_at(&position);
+        Ok(geometry.inner_product(&position, &velocity, &step.p))
     }
 
     fn temperature_of_emitter(
@@ -285,7 +327,7 @@ impl<C: GeometryChart> Hittable<C> for Triangle<C> {
         _point: &Point<C>,
         _geometry: &dyn Geometry<Chart = C>,
     ) -> Result<f64, RaytracerError> {
-        todo!()
+        Ok(self.temperature)
     }
 }
 
@@ -295,16 +337,33 @@ mod tests {
     use crate::geometry::coordinates::cartesian::CartesianChart;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::spacetimes::euclidean::EuclideanSpace;
+    use crate::rendering::light::color::Color;
+    use crate::rendering::texture::CheckerMapper;
     use approx::assert_abs_diff_eq;
     use std::f64::consts::PI;
+    use std::sync::Arc;
 
     /// Right triangle in the plane z = 5 with legs of length 2 along x and y.
+    fn checker() -> TextureMapHandle {
+        Arc::new(CheckerMapper::new(
+            0.0,
+            4.0,
+            4.0,
+            Color::new(200, 50, 50, 255),
+            Color::new(50, 50, 200, 255),
+        ))
+    }
+
+    fn triangle_with_vertices<C: GeometryChart>(vertices: [Point<C>; 3]) -> Triangle<C> {
+        Triangle::new(vertices, checker(), 3000.0).unwrap()
+    }
+
     fn triangle() -> Triangle<CartesianChart> {
-        Triangle::new(
+        triangle_with_vertices([
             Point::new_cartesian(0.0, 0.0, 0.0, 5.0),
             Point::new_cartesian(0.0, 2.0, 0.0, 5.0),
             Point::new_cartesian(0.0, 0.0, 2.0, 5.0),
-        )
+        ])
     }
 
     /// Straight flat-space step from `from` to `to`, with the matching momentum.
@@ -465,6 +524,124 @@ mod tests {
         );
     }
 
+    #[test]
+    fn texture_coordinates_are_interpolated_from_the_vertices() {
+        let geometry = EuclideanSpace::new();
+        let triangle = triangle().with_uvs([[0.2, 0.4], [1.0, 0.4], [0.2, 0.9]]);
+        let (start, end) = segment((0.5, 0.5, 0.0), (0.5, 0.5, 10.0));
+        let hit = triangle
+            .intersects(&Segment::new(&start, &end, &geometry), &geometry)
+            .unwrap();
+        // Barycentric (u, v) = (1/4, 1/4).
+        assert_abs_diff_eq!(
+            hit.uv.u,
+            0.5 * 0.2 + 0.25 * 1.0 + 0.25 * 0.2,
+            epsilon = 1e-15
+        );
+        assert_abs_diff_eq!(
+            hit.uv.v,
+            0.5 * 0.4 + 0.25 * 0.4 + 0.25 * 0.9,
+            epsilon = 1e-15
+        );
+    }
+
+    #[test]
+    fn degenerate_triangles_are_rejected() {
+        let p = |x: f64| Point::new_cartesian(0.0, x, 2.0 * x, 1.0);
+        assert!(Triangle::new([p(0.0), p(1.0), p(3.0)], checker(), 0.0).is_err());
+    }
+
+    /// A triangle is a static emitter of constant temperature, exactly like a sphere.
+    #[test]
+    fn triangles_emit_like_spheres() {
+        use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
+        use crate::scene_objects::sphere::Sphere;
+        let geometry = Schwarzschild::new(2.0, 1e-4);
+        let x = Point::new_spherical(0.0, 7.0, 1.2, 0.4);
+        let step = Step {
+            x,
+            p: FourVector::new(1.3, -0.4, 0.02, 0.05, x),
+            t: 0.0,
+            step: 0,
+        };
+        let vertices = [(7.0, 1.1, 0.3), (7.5, 1.3, 0.4), (6.5, 1.2, 0.5)]
+            .map(|(r, theta, phi)| Point::new_spherical(0.0, r, theta, phi));
+        let triangle = Triangle::new(vertices, checker(), 4200.0).unwrap();
+        let sphere = Sphere::new(
+            1.0,
+            checker(),
+            Point::new_cartesian(0.0, 0.0, 0.0, 0.0),
+            4200.0,
+        );
+        assert_eq!(
+            triangle.energy_of_emitter(&geometry, &step).unwrap(),
+            Hittable::energy_of_emitter(&sphere, &geometry, &step).unwrap()
+        );
+        assert_eq!(
+            triangle.temperature_of_emitter(&x, &geometry).unwrap(),
+            4200.0
+        );
+    }
+
+    /// `Objects` takes the hit nearest along the segment, here a triangle in front of a sphere,
+    /// and colours it from the triangle's texture.
+    #[test]
+    fn objects_colour_the_nearest_hit_from_the_triangle_texture() {
+        use crate::rendering::light::redshift::RayFrequencyData;
+        use crate::rendering::texture::TemperatureData;
+        use crate::scene_objects::objects::Objects;
+        use crate::scene_objects::sphere::Sphere;
+        let geometry = EuclideanSpace::new();
+        let (start, end) = segment((0.6, 0.3, 0.0), (0.6, 0.3, 10.0));
+        let frequency = RayFrequencyData {
+            observer_energy: 1.0,
+            p_t: 1.0,
+            p_phi: 0.0,
+        };
+        let sphere = || {
+            Box::new(Sphere::new(
+                1.0,
+                Arc::new(CheckerMapper::new(
+                    0.0,
+                    1.0,
+                    1.0,
+                    Color::new(0, 255, 0, 255),
+                    Color::new(0, 255, 0, 255),
+                )),
+                Point::new_cartesian(0.0, 0.5, 0.5, 7.0),
+                0.0,
+            ))
+        };
+        // Barycentric (0.3, 0.15): checker cell (1, 0) of 4 x 4, the second colour.
+        let texture = checker();
+        let expected = Radiance::from_straight(
+            texture
+                .color_at_uv(
+                    &UVCoordinates { u: 0.3, v: 0.15 },
+                    &TemperatureData {
+                        temperature: 3000.0,
+                        redshift: 1.0,
+                    },
+                )
+                .unwrap(),
+        );
+        for triangle_first in [true, false] {
+            let mut objects = Objects::new(&geometry);
+            if triangle_first {
+                objects.add_object(Box::new(triangle()));
+                objects.add_object(sphere());
+            } else {
+                objects.add_object(sphere());
+                objects.add_object(Box::new(triangle()));
+            }
+            let radiance = objects
+                .intersects(&start, &end, &frequency, &[])
+                .unwrap()
+                .expect("must hit");
+            assert_eq!(radiance.as_vector(), expected.as_vector());
+        }
+    }
+
     mod curved {
         use super::*;
         use crate::geometry::atlases::Atlas;
@@ -569,7 +746,7 @@ mod tests {
                 let v = p + size * (a * e1 + b * e2);
                 C::point_from_cartesian(chart, &Point::new_cartesian(0.0, v[0], v[1], v[2]))
             };
-            Triangle::new(vertex(-0.6, -0.3), vertex(0.9, -0.2), vertex(-0.1, 0.8))
+            triangle_with_vertices([vertex(-0.6, -0.3), vertex(0.9, -0.2), vertex(-0.1, 0.8)])
         }
 
         /// The segment from step i to step j, in one chart as `Objects` builds it.

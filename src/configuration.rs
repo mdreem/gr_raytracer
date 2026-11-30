@@ -258,9 +258,9 @@ pub enum GeometryType {
     },
 }
 
+use crate::geometry::geometry::RenderableGeometry;
 use crate::geometry::spacetimes::euclidean::EuclideanSpace;
 use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
-use crate::geometry::geometry::RenderableGeometry;
 use crate::geometry::spacetimes::kerr::Kerr;
 use crate::geometry::spacetimes::kerr_bl::KerrBL;
 use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
@@ -318,6 +318,24 @@ fn default_disc_flux_scale() -> f64 {
     1.0
 }
 
+/// The chart a triangle is defined in: its vertices, given in the Cartesian view, span a
+/// coordinate-flat triangle in that chart. Prefer Cartesian-like charts (Cartesian, Kerr-Schild)
+/// where the geometry has one; in polar charts keep triangles small compared with r.
+#[derive(Deserialize, Serialize, Default, Debug, PartialEq, Clone)]
+pub enum HomeChartConfig {
+    /// The chart the integrator uses at the triangle's centroid: the geometry's own chart, or for
+    /// rotated spherical atlases the rotation that keeps the triangle away from the poles.
+    #[default]
+    Automatic,
+    Cartesian,
+    /// Spherical coordinates whose frame is rotated by `rotation` degrees about the x-axis.
+    Spherical {
+        rotation: f64,
+    },
+    BoyerLindquist,
+    KerrSchild,
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone)]
 pub enum ObjectsConfig {
     Sphere {
@@ -354,6 +372,18 @@ pub enum ObjectsConfig {
         #[serde(default = "default_disc_flux_scale")]
         flux_scale: f64,
     },
+    /// A static, two-sided triangle.
+    Triangle {
+        /// Vertices in the Cartesian view.
+        vertices: [(f64, f64, f64); 3],
+        /// Texture coordinates of the vertices; by default (0, 0), (1, 0) and (0, 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uvs: Option<[(f64, f64); 3]>,
+        #[serde(default)]
+        home_chart: HomeChartConfig,
+        texture: TextureConfig,
+        temperature: f64,
+    },
 }
 
 impl Default for ObjectsConfig {
@@ -370,7 +400,8 @@ impl Default for ObjectsConfig {
 #[cfg(test)]
 mod tests {
     use crate::configuration::{
-        AdaptiveSamplingConfig, GeometryType, ObjectsConfig, RenderConfig, TextureConfig,
+        AdaptiveSamplingConfig, GeometryType, HomeChartConfig, ObjectsConfig, RenderConfig,
+        TextureConfig,
     };
 
     #[test]
@@ -483,6 +514,24 @@ mod tests {
                     },
                     temperature: 6500.0,
                 },
+                ObjectsConfig::Triangle {
+                    vertices: [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)],
+                    uvs: Some([(0.0, 0.0), (2.0, 0.0), (0.0, 2.0)]),
+                    home_chart: HomeChartConfig::Spherical { rotation: 90.0 },
+                    texture: TextureConfig::BlackBody {
+                        beaming_exponent: 0.0,
+                    },
+                    temperature: 3000.0,
+                },
+                ObjectsConfig::Triangle {
+                    vertices: [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)],
+                    uvs: None,
+                    home_chart: HomeChartConfig::KerrSchild,
+                    texture: TextureConfig::BlackBody {
+                        beaming_exponent: 0.0,
+                    },
+                    temperature: 3000.0,
+                },
             ],
         };
 
@@ -592,6 +641,74 @@ mod tests {
             assert_eq!(*temperature, 6500.0);
         } else {
             panic!("Expected second object to be a Disc");
+        }
+    }
+
+    #[test]
+    fn triangle_config_parses_with_and_without_options() {
+        let triangle = |options: &str| {
+            let toml_str = format!(
+                r#"
+                [Triangle]
+                vertices = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                temperature = 3000.0
+                {options}
+
+                [Triangle.texture.BlackBody]
+                beaming_exponent = 0.0
+                "#
+            );
+            match toml::from_str(&toml_str).unwrap() {
+                ObjectsConfig::Triangle {
+                    vertices,
+                    uvs,
+                    home_chart,
+                    ..
+                } => (vertices, uvs, home_chart),
+                _ => panic!("Expected a Triangle"),
+            }
+        };
+
+        let (vertices, uvs, home_chart) = triangle("");
+        assert_eq!(vertices[2], (0.0, 0.0, 1.0));
+        assert_eq!(uvs, None);
+        assert_eq!(home_chart, HomeChartConfig::Automatic);
+
+        let (_, uvs, home_chart) = triangle(
+            r#"uvs = [[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]]
+               home_chart = { Spherical = { rotation = 90.0 } }"#,
+        );
+        assert_eq!(uvs, Some([(0.0, 0.0), (2.0, 0.0), (0.0, 2.0)]));
+        assert_eq!(home_chart, HomeChartConfig::Spherical { rotation: 90.0 });
+
+        let (_, _, home_chart) = triangle(r#"home_chart = "BoyerLindquist""#);
+        assert_eq!(home_chart, HomeChartConfig::BoyerLindquist);
+    }
+
+    /// Every scene definition shipped with the repository must parse.
+    #[test]
+    fn all_scene_definitions_parse() {
+        fn toml_files(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    toml_files(&path, files);
+                } else if path.extension().is_some_and(|e| e == "toml") {
+                    files.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        toml_files(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scene-definitions"),
+            &mut files,
+        );
+        assert!(files.iter().any(|f| f.ends_with("kerr-triangles.toml")));
+        for file in files {
+            let content = std::fs::read_to_string(&file).unwrap();
+            if let Err(error) = toml::from_str::<RenderConfig>(&content) {
+                panic!("{} does not parse: {error}", file.display());
+            }
         }
     }
 }

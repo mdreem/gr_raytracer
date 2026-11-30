@@ -1,6 +1,14 @@
 use crate::cli::cli::GlobalOpts;
-use crate::configuration::{RenderConfig, TextureConfig};
+use crate::configuration::{HomeChartConfig, RenderConfig, TextureConfig};
 use crate::geometry::atlases::Atlas;
+use crate::geometry::atlases::kerr::KerrChart;
+use crate::geometry::atlases::spherical::SphericalChart;
+use crate::geometry::coordinates::boyer_lindquist::BoyerLindquistData;
+use crate::geometry::coordinates::cartesian::CartesianChart;
+use crate::geometry::coordinates::chart::GeometryChart;
+use crate::geometry::coordinates::conversion::CartesianConvertible;
+use crate::geometry::coordinates::kerr_schild::KerrSchildData;
+use crate::geometry::coordinates::spherical::RotatedSpherical;
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
@@ -157,13 +165,84 @@ pub fn integrate_and_save_ray<G: Geometry>(
         opts.step_size,
         opts.epsilon,
     );
-    let integrator =
-        crate::rendering::integration::integrator::Integrator::new(geometry, integration_configuration);
+    let integrator = crate::rendering::integration::integrator::Integrator::new(
+        geometry,
+        integration_configuration,
+    );
 
     let (integrated_ray, stop_reason) = integrator.integrate(&ray)?;
     log::info!("Stop reason: {:?}", stop_reason);
     integrated_ray.save(write)?;
     Ok(())
+}
+
+/// Charts that a scene file can name as an object's home chart.
+pub trait NamedChart: GeometryChart {
+    /// The chart of this atlas that `config` names, if it has one. `reference` is any chart of
+    /// the atlas and supplies its parameters, such as the spin.
+    fn named(config: &HomeChartConfig, reference: Self) -> Option<Self>;
+}
+
+impl NamedChart for CartesianChart {
+    fn named(config: &HomeChartConfig, _reference: Self) -> Option<Self> {
+        matches!(config, HomeChartConfig::Cartesian).then_some(CartesianChart::Cartesian)
+    }
+}
+
+impl NamedChart for SphericalChart {
+    fn named(config: &HomeChartConfig, _reference: Self) -> Option<Self> {
+        match config {
+            HomeChartConfig::Spherical { rotation } => {
+                Some(SphericalChart::Rotated(RotatedSpherical {
+                    rotation: *rotation,
+                }))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl NamedChart for KerrChart {
+    fn named(config: &HomeChartConfig, reference: Self) -> Option<Self> {
+        let (a, r_s) = match reference {
+            KerrChart::BoyerLindquist(BoyerLindquistData { a, r_s })
+            | KerrChart::KerrSchild(KerrSchildData { a, r_s }) => (a, r_s),
+        };
+        match config {
+            HomeChartConfig::BoyerLindquist => {
+                Some(KerrChart::BoyerLindquist(BoyerLindquistData { a, r_s }))
+            }
+            HomeChartConfig::KerrSchild => Some(KerrChart::KerrSchild(KerrSchildData { a, r_s })),
+            _ => None,
+        }
+    }
+}
+
+/// The home chart a triangle's configuration asks for, in `geometry`'s atlas.
+fn home_chart<G: Geometry>(
+    geometry: &G,
+    config: &HomeChartConfig,
+    reference: G::Chart,
+    vertices: &[Point<CartesianChart>; 3],
+) -> Result<G::Chart, RaytracerError>
+where
+    G::Chart: NamedChart,
+{
+    match config {
+        HomeChartConfig::Automatic => {
+            let centroid = (vertices[0].vector + vertices[1].vector + vertices[2].vector) / 3.0;
+            let centroid = G::Chart::point_from_cartesian(
+                reference,
+                &Point::new_from_vector(centroid, CartesianChart::Cartesian),
+            );
+            Ok(geometry.integration_chart(&centroid))
+        }
+        named => G::Chart::named(named, reference).ok_or_else(|| {
+            RaytracerError::InvalidConfiguration(format!(
+                "Triangle home_chart {named:?} is not a chart of this geometry."
+            ))
+        }),
+    }
 }
 
 pub fn create_scene<G: Geometry>(
@@ -172,7 +251,10 @@ pub fn create_scene<G: Geometry>(
     camera_momentum: FourVector<G::Chart>,
     opts: GlobalOpts,
     config: RenderConfig,
-) -> Result<Scene<'_, G>, RaytracerError> {
+) -> Result<Scene<'_, G>, RaytracerError>
+where
+    G::Chart: NamedChart,
+{
     config
         .adaptive_sampling
         .validate()
@@ -414,6 +496,37 @@ pub fn create_scene<G: Geometry>(
                 .with_flux_scale(flux_scale);
                 objects.add_object(Box::new(disc));
             }
+            configuration::ObjectsConfig::Triangle {
+                vertices,
+                uvs,
+                home_chart: home_chart_config,
+                texture,
+                temperature,
+            } => {
+                let vertices = vertices.map(|(x, y, z)| Point::new_cartesian(0.0, x, y, z));
+                let chart = home_chart(
+                    geometry,
+                    &home_chart_config,
+                    camera_position.chart,
+                    &vertices,
+                )?;
+                let texture_mapper = get_texture_mapper(&mut texture_mapper_factory, texture)?;
+                let mut triangle = scene_objects::triangles::Triangle::new(
+                    vertices.map(|v| G::Chart::point_from_cartesian(chart, &v)),
+                    texture_mapper,
+                    temperature,
+                )
+                .map_err(RaytracerError::InvalidConfiguration)?;
+                if let Some(uvs) = uvs {
+                    triangle = triangle.with_uvs(uvs.map(|(u, v)| [u, v]));
+                }
+                debug!(
+                    "Adding triangle {:?} in {:?}",
+                    vertices.map(|v| v.get_spatial_vector_cartesian()),
+                    triangle.home_chart()
+                );
+                objects.add_object(Box::new(triangle));
+            }
         }
     }
 
@@ -466,4 +579,105 @@ fn get_texture_mapper(
         }
     };
     Ok(texture_mapper_sphere)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
+    use crate::geometry::spacetimes::kerr::Kerr;
+    use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
+
+    fn around(x: f64, y: f64, z: f64) -> [Point<CartesianChart>; 3] {
+        [
+            Point::new_cartesian(0.0, x + 0.1, y, z),
+            Point::new_cartesian(0.0, x, y + 0.1, z),
+            Point::new_cartesian(0.0, x, y, z + 0.1),
+        ]
+    }
+
+    #[test]
+    fn automatic_home_charts_are_the_integration_charts_at_the_centroid() {
+        let schwarzschild = Schwarzschild::new(2.0, 1e-4);
+        let unrotated = SphericalChart::Rotated(RotatedSpherical { rotation: 0.0 });
+        let chart = |vertices| {
+            home_chart(
+                &schwarzschild,
+                &HomeChartConfig::Automatic,
+                unrotated,
+                &vertices,
+            )
+            .unwrap()
+        };
+        assert_eq!(chart(around(8.0, 1.0, 0.5)), unrotated);
+        // Near the unrotated chart's pole the rotated chart takes over.
+        assert_eq!(
+            chart(around(0.0, 0.0, 8.0)),
+            SphericalChart::Rotated(RotatedSpherical { rotation: 90.0 })
+        );
+
+        let kerr = Kerr::new(1.0, 0.5, 1e-4);
+        let bl = KerrChart::BoyerLindquist(BoyerLindquistData { a: 0.5, r_s: 1.0 });
+        let automatic = home_chart(
+            &kerr,
+            &HomeChartConfig::Automatic,
+            bl,
+            &around(5.0, 0.0, 0.0),
+        );
+        assert_eq!(automatic.unwrap(), kerr.kerr_schild_chart());
+    }
+
+    #[test]
+    fn named_home_charts_must_belong_to_the_geometry() {
+        let kerr = Kerr::new(1.0, 0.5, 1e-4);
+        let vertices = around(5.0, 0.0, 0.0);
+        let bl = home_chart(
+            &kerr,
+            &HomeChartConfig::BoyerLindquist,
+            kerr.kerr_schild_chart(),
+            &vertices,
+        );
+        assert_eq!(
+            bl.unwrap(),
+            KerrChart::BoyerLindquist(BoyerLindquistData { a: 0.5, r_s: 1.0 })
+        );
+        let rotated = HomeChartConfig::Spherical { rotation: 90.0 };
+        assert!(home_chart(&kerr, &rotated, kerr.kerr_schild_chart(), &vertices).is_err());
+
+        let euclidean = EuclideanSpace::new();
+        let cartesian = CartesianChart::Cartesian;
+        assert!(
+            home_chart(
+                &euclidean,
+                &HomeChartConfig::Cartesian,
+                cartesian,
+                &vertices
+            )
+            .is_ok()
+        );
+        assert!(home_chart(&euclidean, &rotated, cartesian, &vertices).is_err());
+    }
+
+    /// The example scene builds: its triangles get their home charts and textures.
+    #[test]
+    fn the_triangle_example_scene_builds() {
+        use crate::cli::cli::App;
+        use clap::Parser;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scene-definitions/kerr-triangles.toml"
+        );
+        let config: RenderConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let opts = App::try_parse_from(["gr_raytracer", "render"])
+            .unwrap()
+            .global_opts;
+        let kerr = Kerr::new(1.0, 0.5, 1e-4);
+        let camera = KerrChart::point_from_cartesian(
+            kerr.kerr_schild_chart(),
+            &Point::new_cartesian(0.0, -10.0, 0.0, -0.5),
+        );
+        let velocity = resolve_camera_velocity(&kerr, &camera, &config.camera_velocity).unwrap();
+        // Texture paths are relative to the repository root, where cargo runs the tests.
+        assert!(create_scene(&kerr, camera, velocity, opts, config).is_ok());
+    }
 }
