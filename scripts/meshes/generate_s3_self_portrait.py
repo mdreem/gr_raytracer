@@ -56,6 +56,23 @@ traced along great circles against the exact shapes, without writing
 anything. The views are those of the render commands in the README:
 forward (+z), up (tilted 30 degrees up), back (the lining) and upright
 (forward, rolled by 180 degrees so the head is upright).
+
+Flat space (--space flat). The same figure for the flat closed universes
+(FlatQuotient): built in flat space, the eye at the origin, and scaled so that
+it fills --fill of a cube of side --cube centred on it, whose size and centre
+it prints for the scene file. The planet is smaller (dip 75 degrees), so the
+figure is not lost next to it, and the head more open (115 degrees), so that
+views turned away from +z do not look into its lining. Meshes and hair.png go
+to resources/flat-self-portrait/; the other textures are the 3-sphere's.
+
+  uv run scripts/meshes/generate_s3_self_portrait.py --space flat
+      [--cube 4] [--fill 0.8] [--map forward|diagonal] [--kind HalfTurn]
+
+There --map reads each grid ray's direction off the renderer's own camera
+(render-ray with --renderer, by default target/release/gr_raytracer) and
+marches it straight through the tiling of the cube, glued as --kind says. It
+prints the object each ray ends on, lower case in copies turned or mirrored
+by the z faces' gluing, and how many cubes away that copy is.
 """
 import argparse
 import os
@@ -100,12 +117,21 @@ def to_view(x):
 
 
 class Figure:
-    def __init__(self, planet_radius, dip_degrees, opening_degrees):
+    """The figure on its planet, on the unit 3-sphere or, with flat=True, in flat space. Shapes
+    are built in normal coordinates p around the eye, which in flat space are the points
+    themselves, then placed by `place`."""
+
+    def __init__(self, planet_radius, dip_degrees, opening_degrees, flat=False):
+        self.flat = flat
+        self.scale = 1.0
         self.rho = planet_radius
         dip = np.radians(dip_degrees)
         # Tangent from the eye to the planet: cos(dip) = sin(rho) / sin(D), D the distance
-        # between eye and planet centre.
-        self.distance = np.arcsin(np.sin(planet_radius) / np.cos(dip))
+        # between eye and planet centre; in flat space cos(dip) = rho / D.
+        if flat:
+            self.distance = planet_radius / np.cos(dip)
+        else:
+            self.distance = np.arcsin(np.sin(planet_radius) / np.cos(dip))
         self.eye_height = self.distance - planet_radius
         torso_bottom = SHOULDER_DROP + 2 * TORSO[1]
         # Eye height = (torso bottom + legs) head radii; the legs take up the rest, at least
@@ -118,37 +144,65 @@ class Figure:
         self.leg_top = (torso_bottom - 0.5 * TORSO[1]) * h
         # Legs end on the ground, the planet's surface below the eye (at depth H; the sphere
         # is round enough at their footprint to ignore its curvature, they sink in a bit).
-        self.leg_bottom = self.eye_height + 0.2 * h
+        # A small flat planet curves away faster under the feet.
+        self.leg_bottom = self.eye_height + (0.45 if flat else 0.2) * h
         planet_centre_direction = np.array([0.0, 1.0, 0.0])
-        self.planet_centre = exp_north(self.distance * planet_centre_direction)
+        if flat:
+            self.planet_centre = self.distance * planet_centre_direction
+        else:
+            self.planet_centre = exp_north(self.distance * planet_centre_direction)
+
+    def coordinates(self, x):
+        """Normal coordinates around the eye of points x (of S^3, or of flat space)."""
+        return x if self.flat else log_north(x)
+
+    def place(self, p):
+        """The scene's coordinates of the points at normal coordinates p: the Cartesian view of
+        HyperSphere, or flat coordinates in units of `scale`."""
+        return self.scale * p if self.flat else to_view(exp_north(p))
 
     def describe(self):
         h = self.head
+        unit = "R"
+        if self.flat:
+            h *= self.scale
+            unit = "(flat units)"
+            return (
+                f"planet radius {self.rho * self.scale:.5f}, eye height "
+                f"{self.eye_height * self.scale:.5f}, head radius {h:.5f} {unit}, opening "
+                f"{np.degrees(self.opening):.0f} deg; figure {self.leg_bottom / self.head + 1:.1f} "
+                f"head radii tall"
+            )
         return (
-            f"planet radius {self.rho:g} R, eye height {self.eye_height:.5f} R, distance "
+            f"planet radius {self.rho:g} {unit}, eye height {self.eye_height:.5f} R, distance "
             f"eye-planet centre {self.distance:.5f} R, head radius {h:.5f} R, opening "
             f"{np.degrees(self.opening):.0f} deg; figure {self.leg_bottom / h + 1:.1f} head radii "
             f"tall, shoulders {2 * TORSO[0]:.1f} wide, top {SHOULDER_DROP} below the eye"
         )
 
-    # Signed distances (negative inside) along arrays of points x on the unit 3-sphere.
+    # Signed distances (negative inside) along arrays of points x on the unit 3-sphere, or of
+    # flat space in the figure's own units (before `scale`).
     def planet_f(self, x):
+        if self.flat:
+            return np.linalg.norm(x - self.planet_centre, axis=-1) - self.rho
         return np.arccos(np.clip(x @ self.planet_centre, -1, 1)) - self.rho
 
     def head_f(self, x):
+        if self.flat:
+            return np.linalg.norm(x, axis=-1) - self.head
         return np.arccos(np.clip(x[..., 0], -1, 1)) - self.head
 
     def in_opening(self, x):
-        p = log_north(x)
+        p = self.coordinates(x)
         return normalise(p)[..., 2] > np.cos(self.opening)
 
     def torso_f(self, x):
-        p = log_north(x)
+        p = self.coordinates(x)
         q = np.abs((p - self.torso_centre) / self.torso_axes) ** TORSO_EXPONENT
         return q.sum(axis=-1) ** (1 / TORSO_EXPONENT) - 1
 
     def legs_f(self, x):
-        p = log_north(x)
+        p = self.coordinates(x)
         result = np.inf
         for side in (-1, 1):
             a = np.array([side * LEG_SPREAD * self.head, self.leg_top, self.torso_centre[2]])
@@ -209,10 +263,105 @@ VIEWS = {
     "upright": (0.0, 0.0, np.pi),
 }
 
+# The flat views, for a camera at the origin of Euclidean space, whose tetrad there differs from
+# the 3-sphere's: forward along +z with image up -y, and 50 degrees to the right (+x) and 15
+# degrees up, with a level horizon. As the README's render commands give them.
+FLAT_VIEWS = {
+    "forward": ("3.1416", "0", "1.5708"),
+    "diagonal": ("2.2407", "-1.9073", "-0.2139"),
+}
+
+
+def flat_twist(kind):
+    """The linear part of the z faces' gluing of a FlatQuotient of this kind."""
+    return {
+        "ThreeTorus": np.diag([1.0, 1.0, 1.0]),
+        "HalfTurn": np.diag([-1.0, -1.0, 1.0]),
+        "MirrorFlip": np.diag([-1.0, 1.0, 1.0]),
+    }[kind]
+
+
+def flat_directions(renderer, n, view, kind, size, centre):
+    """The ray directions of an n x n grid of pixels, read off the renderer's own camera: the
+    first step of `render-ray` for each pixel, in a FlatQuotient without objects."""
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        scene = os.path.join(tmp, "empty.toml")
+        with open(scene, "w") as out:
+            out.write(
+                "celestial_temperature = 0.0\nobjects = []\n[celestial_texture.BlackBody]\n"
+                f"beaming_exponent = 0.0\n[geometry_type.FlatQuotient]\nkind = \"{kind}\"\n"
+                f"size = {size}\ncentre = [{centre[0]}, {centre[1]}, {centre[2]}]\n"
+            )
+        theta, phi, psi = FLAT_VIEWS[view]
+        csv = os.path.join(tmp, "ray.csv")
+        directions = np.zeros((n, n, 3))
+        for row in range(n):
+            for col in range(n):
+                subprocess.run(
+                    [renderer, f"--width={n}", f"--height={n}", "--camera-position=0,0,0",
+                     f"--theta={theta}", f"--phi={phi}", f"--psi={psi}", "--config-file", scene,
+                     "render-ray", "--row", str(row), "--col", str(col), "--filename", csv],
+                    check=True, capture_output=True,
+                )
+                steps = np.loadtxt(csv, delimiter=",", skiprows=1)
+                directions[row, col] = normalise(steps[1, 3:6] - steps[0, 3:6])
+    return directions
+
+
+def flat_composition(figure, directions, kind, size, centre, max_distance, ds=0.01):
+    """The object and the copy of the cube each ray from the eye ends on, marching straight
+    through the cover: each sample is carried into the cube by the gluings of the copy it is in.
+    Returns the object letters, lower case in copies turned or mirrored by the z faces' gluing,
+    and each copy's distance in cubes (the largest of its offsets along the axes)."""
+    twist = flat_twist(kind)
+    # In the figure's own units.
+    size, centre = size / figure.scale, np.asarray(centre) / figure.scale
+    s = np.arange(0.0, max_distance / figure.scale, ds)
+    names = np.full(directions.shape[:2], " ", dtype="<U1")
+    copies = np.full(directions.shape[:2], " ", dtype="<U1")
+    for index in np.ndindex(directions.shape[:2]):
+        p = s[:, None] * directions[index]
+        cell = np.round((p - centre) / size).astype(int)
+
+        def into_cube(points):
+            # Undo the translations along x and y, then the z gluings, each turning (x, y).
+            q = points - centre - size * cell * np.array([1, 1, 0])
+            odd = (cell[:, 2] % 2 == 1)[:, None]
+            q = np.where(odd, q @ twist.T, q)
+            return centre + q - size * cell * np.array([0, 0, 1])
+
+        here = into_cube(p)
+        # The next sample in the same copy, so that crossings are found within one copy.
+        ahead = into_cube(np.vstack([p[1:], p[-1:]]))
+        candidates = []
+        for f, symbol in ((figure.planet_f, "P"), (figure.torso_f, "T"), (figure.legs_f, "L")):
+            a, b = f(here), f(ahead)
+            enter = np.nonzero((a > 0) & (b <= 0))[0]
+            if len(enter):
+                candidates.append((enter[0], symbol))
+        a, b = figure.head_f(here), figure.head_f(ahead)
+        cross = np.nonzero(np.sign(a) != np.sign(b))[0]
+        shell = [c for c in cross if not figure.in_opening(here[c : c + 1])[0]]
+        if shell:
+            c = shell[0]
+            candidates.append((c, "H" if a[c] > 0 else "W"))
+        if candidates:
+            k, symbol = min(candidates)
+            twisted = kind != "ThreeTorus" and cell[k, 2] % 2 == 1
+            names[index] = symbol.lower() if twisted else symbol
+            copies[index] = str(min(np.abs(cell[k]).max(), 9))
+        else:
+            names[index] = "."
+            copies[index] = "."
+    return names, copies
+
 # ---------------------------------------------------------------------------- meshes
 
 
-def write_obj(path, vertices, uvs, triangles, comment):
+def write_obj(path, vertices, uvs, triangles, comment, units):
     # Drop the slivers of lat-long grids at their poles: the renderer rejects triangles
     # without area.
     a, b, c = (vertices[triangles[:, k]] for k in range(3))
@@ -220,7 +369,7 @@ def write_obj(path, vertices, uvs, triangles, comment):
     triangles = triangles[area > 1e-6 * np.median(area)]
     with open(path, "w") as out:
         out.write(f"# {comment}, by scripts/meshes/generate_s3_self_portrait.py.\n")
-        out.write("# Vertices in the Cartesian view of HyperSphere (units of R).\n")
+        out.write(f"# Vertices {units}.\n")
         out.writelines(f"v {x:.10g} {y:.10g} {z:.10g}\n" for x, y, z in vertices)
         out.writelines(f"vt {u:.6g} {v:.6g}\n" for u, v in uvs)
         out.writelines(
@@ -261,6 +410,8 @@ def planet_mesh(figure, resolution):
     # Poles to the figure's left and right, azimuth zero at the figure's feet (towards -y from
     # the centre), increasing towards the front.
     directions, uv, triangles = lat_long(rows, cols, ([1, 0, 0], [0, -1, 0], [0, 0, 1]))
+    if figure.flat:
+        return figure.place(figure.planet_centre + figure.rho * directions), uv, triangles
     # Exact geodesic sphere: rotate the north pole onto the planet's centre in the plane of
     # e_0 and e_y; tangent directions at the pole go along.
     d = figure.distance
@@ -300,8 +451,7 @@ def head_mesh(figure, radius, resolution):
             a = 1 + k * segments + m
             b = 1 + k * segments + (m + 1) % segments
             triangles += [(a, b, b + segments), (a, b + segments, a + segments)]
-    points = exp_north(radius * np.array(vertices))
-    return to_view(points), np.array(uvs), np.array(triangles)
+    return figure.place(radius * np.array(vertices)), np.array(uvs), np.array(triangles)
 
 
 def torso_mesh(figure, resolution):
@@ -311,7 +461,7 @@ def torso_mesh(figure, resolution):
     # The superellipsoid |x/a|^n + |y/b|^n + |z/c|^n = 1, each direction scaled onto it.
     scale = (np.abs(directions / figure.torso_axes) ** TORSO_EXPONENT).sum(axis=-1)
     p = figure.torso_centre + directions * scale[:, None] ** (-1 / TORSO_EXPONENT)
-    return to_view(exp_north(p)), uv, triangles
+    return figure.place(p), uv, triangles
 
 
 def legs_mesh(figure, resolution):
@@ -341,7 +491,7 @@ def legs_mesh(figure, resolution):
                 vertices.append((x0 + radial * np.sin(phi), y, z0 - radial * np.cos(phi)))
                 uvs.append((m / cols, arc / profile_length))
         triangles += [tuple(t + offset) for t in grid_triangles(rows, cols)]
-    return to_view(exp_north(np.array(vertices))), np.array(uvs), np.array(triangles)
+    return figure.place(np.array(vertices)), np.array(uvs), np.array(triangles)
 
 
 # ---------------------------------------------------------------------------- textures
@@ -467,30 +617,81 @@ def stripes_texture(path, colours, count, size=256, vertical=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--space", choices=["s3", "flat"], default="s3",
+                        help="the 3-sphere of radius R = 1, or flat space with the figure in "
+                             "the middle of a cube for FlatQuotient (default: %(default)s)")
     parser.add_argument("--planet-radius", type=float, default=0.1,
-                        help="planet radius in units of R (default: %(default)s)")
-    parser.add_argument("--dip", type=float, default=32.0,
+                        help="planet radius in units of R; in flat space only the proportions "
+                             "matter (default: %(default)s)")
+    parser.add_argument("--dip", type=float,
                         help="the planet's horizon dip below the horizontal seen from the eye, "
-                             "in degrees; sets the eye height (default: %(default)s)")
-    parser.add_argument("--opening", type=float, default=70.0,
+                             "in degrees; sets the eye height (default: 32, flat 75)")
+    parser.add_argument("--opening", type=float,
                         help="half-angle of the head's front opening in degrees; the view's "
-                             "corners are 61 degrees off its axis (default: %(default)s)")
+                             "corners are 61 degrees off its axis (default: 70, flat 115)")
+    parser.add_argument("--cube", type=float, default=4.0,
+                        help="flat: the side of the cube (default: %(default)s)")
+    parser.add_argument("--fill", type=float, default=0.8,
+                        help="flat: the figure's largest extent, eye to the bottom of the "
+                             "planet, as a fraction of the cube's side (default: %(default)s)")
     parser.add_argument("--resolution", type=float, default=1.0,
                         help="mesh resolution factor (default: %(default)s)")
-    parser.add_argument("--meshes", default="resources/s3-self-portrait")
-    parser.add_argument("--textures", default="resources/s3-self-portrait")
-    parser.add_argument("--map", choices=sorted(VIEWS), help="print a composition map and exit")
+    parser.add_argument("--meshes", help="default resources/s3-self-portrait, flat "
+                                         "resources/flat-self-portrait")
+    parser.add_argument("--textures", help="as --meshes")
+    parser.add_argument("--map", help="print a composition map of this view and exit: "
+                                      f"{', '.join(sorted(VIEWS))}; flat "
+                                      f"{', '.join(sorted(FLAT_VIEWS))}")
     parser.add_argument("--map-size", type=int, default=41)
+    parser.add_argument("--kind", default="ThreeTorus",
+                        choices=["ThreeTorus", "HalfTurn", "MirrorFlip"],
+                        help="flat --map: how the cube's faces are glued (default: %(default)s)")
+    parser.add_argument("--renderer", default="target/release/gr_raytracer",
+                        help="flat --map: the renderer whose camera gives the ray directions "
+                             "(default: %(default)s)")
     args = parser.parse_args()
+    flat = args.space == "flat"
+    dip = args.dip if args.dip is not None else (75.0 if flat else 32.0)
+    opening = args.opening if args.opening is not None else (115.0 if flat else 70.0)
+    default_directory = "resources/flat-self-portrait" if flat else "resources/s3-self-portrait"
+    args.meshes = args.meshes or default_directory
+    args.textures = args.textures or default_directory
 
-    figure = Figure(args.planet_radius, args.dip, args.opening)
+    figure = Figure(args.planet_radius, dip, opening, flat=flat)
+    centre = None
+    if flat:
+        # Scale the figure to fill the cube and centre the cube on it: between the top of the
+        # head and the bottom of the planet, the planet's sides, and the planet's front and back.
+        h = figure.head
+        low = np.array([-figure.rho, -h, -figure.rho])
+        high = np.array([figure.rho, figure.distance + figure.rho, figure.rho])
+        figure.scale = args.fill * args.cube / (high - low).max()
+        centre = figure.scale * (low + high) / 2
     print(figure.describe())
+    if flat:
+        print(f"FlatQuotient: size = {args.cube}, centre = [{centre[0]:.6g}, {centre[1]:.6g}, "
+              f"{centre[2]:.6g}]; margin to the cube's walls "
+              f"{(1 - args.fill) * args.cube / 2:.4g} above and below")
     if args.map:
-        names = composition(figure, camera_directions(args.map_size, *VIEWS[args.map]))
-        print("P planet, H back of the head (hair), i inside of the head, T torso, L legs, "
-              ". nothing (back to the eye)")
+        print("P planet, H back of the head (hair), "
+              f"{'W' if flat else 'i'} inside of the head, T torso, L legs, ", end="")
+        if not flat:
+            names = composition(figure, camera_directions(args.map_size, *VIEWS[args.map]))
+            print(". nothing (back to the eye)")
+        else:
+            directions = flat_directions(args.renderer, args.map_size, args.map, args.kind,
+                                         args.cube, centre)
+            names, copies = flat_composition(figure, directions, args.kind, args.cube, centre,
+                                             8 * args.cube)
+            print(". nothing within about 8 cube sides; lower case: in a copy turned (mirrored) by "
+                  "the z faces' gluing")
         for row in names:
             print(" ".join(row))
+        if flat:
+            print("Copy each ray ends in: its largest offset from the camera's cube along the "
+                  "axes, in cube sides")
+            for row in copies:
+                print(" ".join(row))
         return
 
     os.makedirs(args.meshes, exist_ok=True)
@@ -504,18 +705,24 @@ def main():
     }
     for name, ((vertices, uvs, triangles), comment) in parts.items():
         path = os.path.join(args.meshes, f"{name}.obj")
-        size, count = write_obj(path, vertices, uvs, triangles, comment)
+        units = ("in flat space, the cube of a FlatQuotient around them" if flat
+                 else "in the Cartesian view of HyperSphere (units of R)")
+        size, count = write_obj(path, vertices, uvs, triangles, comment, units)
         print(f"{path}: {count} triangles, {size / 1e6:.1f} MB")
 
     os.makedirs(args.textures, exist_ok=True)
-    planet_texture(os.path.join(args.textures, "planet.png"))
     hair_texture(os.path.join(args.textures, "hair.png"), figure.opening)
-    helmet_texture(os.path.join(args.textures, "helmet.png"))
-    stripes_texture(os.path.join(args.textures, "shirt.png"),
-                    [(200, 40, 40), (235, 225, 205)], count=14)
-    stripes_texture(os.path.join(args.textures, "trousers.png"),
-                    [(40, 60, 110), (34, 52, 98)], count=24, vertical=True)
-    for name in ("planet", "hair", "helmet", "shirt", "trousers"):
+    # Only the hair depends on the figure (on the opening); the flat scenes share the others with
+    # the 3-sphere's.
+    textures = ["hair"] if flat else ["planet", "hair", "helmet", "shirt", "trousers"]
+    if not flat:
+        planet_texture(os.path.join(args.textures, "planet.png"))
+        helmet_texture(os.path.join(args.textures, "helmet.png"))
+        stripes_texture(os.path.join(args.textures, "shirt.png"),
+                        [(200, 40, 40), (235, 225, 205)], count=14)
+        stripes_texture(os.path.join(args.textures, "trousers.png"),
+                        [(40, 60, 110), (34, 52, 98)], count=24, vertical=True)
+    for name in textures:
         path = os.path.join(args.textures, f"{name}.png")
         print(f"{path}: {os.path.getsize(path) / 1e3:.0f} kB")
 

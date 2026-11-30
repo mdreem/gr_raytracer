@@ -31,7 +31,7 @@ See the [image gallery](https://dreevich.dev/gr_raytracer-gallery/) for more ren
 
 ## Features
 
-- Multi-geometry ray tracing: `Euclidean`, `EuclideanSpherical`, `Schwarzschild`, `Kerr` (Kerr-Schild), `KerrBL` (Boyer-Lindquist), and `HyperSphere` (the closed static universe R x S^3).
+- Multi-geometry ray tracing: `Euclidean`, `EuclideanSpherical`, `Schwarzschild`, `Kerr` (Kerr-Schild), `KerrBL` (Boyer-Lindquist), `HyperSphere` (the closed static universe R x S^3), and `FlatQuotient` (flat closed universes: the 3-torus, the half-turn space and a non-orientable one).
 - Geodesic integration with RKF45; `KerrBL` uses separated equations of motion via Carter's constant (therefore faster than `Kerr`).
 - Relativistic shading effects: gravitational and Doppler redshift plus relativistic beaming.
 - Physically motivated emission: black-body spectrum integration in CIE XYZ.
@@ -309,6 +309,37 @@ gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-a
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=0.5236 --phi=-1.5708 --psi=1.5708 --config-file scene-definitions/s3-self-portrait.toml render --filename=self-portrait-up.hdr
 # Ahead, rolled by 180 degrees: the head upright, the planet below it and the ground above.
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --psi=3.1416 --config-file scene-definitions/s3-self-portrait.toml render --filename=self-portrait-upright.hdr
+```
+
+### Copies of yourself in flat closed universes (3-torus, half-turn space)
+
+The `FlatQuotient` geometry is flat space closed up: a cube of side `size` centred at `centre`, whose
+opposite faces are glued, so that a ray leaving through one face comes back in through the opposite one. The
+x and y faces are glued by translation; `kind` says how the z faces are: `ThreeTorus` by translation too,
+`HalfTurn` with a half-turn about the z-axis through the centre (the half-turn space, orientable; a ray
+along z comes back to its start after two cubes), `MirrorFlip` with the reflection x -> -x (non-orientable).
+The integrator keeps rays in the cube, carrying them across the walls, and objects inside it are seen in
+every copy of the cube that tiles space. Rays travel `max_distance` (default eight cube sides); one that has
+hit nothing by then shows black. Scene setup warns about objects reaching outside the cube, whose copies a
+ray could miss near the cube's edges; the camera must be inside it.
+
+`scene-definitions/three-torus-self-portrait.toml` puts the figure of the 3-sphere self-portrait, on a
+smaller planet, in the middle of a cube of side 4, the camera at its eye. Ahead you see the back of your own
+head at distance 4, your body and planet below it, the planet of the copy above at the top, and the lattice
+of copies receding; turned to the right and up, the copy beside you at the edge.
+`scene-definitions/half-turn-self-portrait.toml` glues the faces ahead and behind with a half-turn: the copy
+ahead hangs upside down below its planet, straight ahead, and the upright back of your head is two cubes
+away. `scripts/meshes/generate_s3_self_portrait.py --space flat` regenerates the meshes and with `--map`
+previews a view's layout, which object in which copy each ray hits.
+
+```sh
+# Ahead (forward +z, image up -y).
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=3.1416 --phi=0 --psi=1.5708 --config-file scene-definitions/three-torus-self-portrait.toml render --filename=three-torus-forward.hdr
+# 50 degrees right and 15 up.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=2.2407 --phi=-1.9073 --psi=-0.2139 --config-file scene-definitions/three-torus-self-portrait.toml render --filename=three-torus-diagonal.hdr
+# The same two views in the half-turn space.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=3.1416 --phi=0 --psi=1.5708 --config-file scene-definitions/half-turn-self-portrait.toml render --filename=half-turn-forward.hdr
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=2.2407 --phi=-1.9073 --psi=-0.2139 --config-file scene-definitions/half-turn-self-portrait.toml render --filename=half-turn-diagonal.hdr
 ```
 
 ### Kerr spin animation

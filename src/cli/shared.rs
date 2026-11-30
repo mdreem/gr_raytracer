@@ -1047,6 +1047,85 @@ mod tests {
         assert!(create_scene(&geometry, camera, velocity, opts, config).is_ok());
     }
 
+    /// The flat self-portrait scenes build from their committed meshes, and every triangle passes
+    /// the checks, inside the cube in particular.
+    #[test]
+    fn the_flat_self_portrait_scenes_build_and_validate_cleanly() {
+        use crate::cli::cli::App;
+        use crate::geometry::geometry::RenderableGeometry;
+        use clap::Parser;
+        for (file, kind) in [
+            (
+                "three-torus-self-portrait.toml",
+                configuration::FlatQuotientKind::ThreeTorus,
+            ),
+            (
+                "half-turn-self-portrait.toml",
+                configuration::FlatQuotientKind::HalfTurn,
+            ),
+        ] {
+            let path = format!("{}/scene-definitions/{file}", env!("CARGO_MANIFEST_DIR"));
+            let config: RenderConfig =
+                toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let configuration::GeometryType::FlatQuotient {
+                kind: configured,
+                size,
+                centre,
+                max_distance,
+            } = config.geometry_type
+            else {
+                panic!("{file}: expected a FlatQuotient");
+            };
+            assert_eq!(configured, kind);
+            let geometry = crate::geometry::quotient::QuotientSpace::flat(
+                kind,
+                size,
+                Vector3::new(centre.0, centre.1, centre.2),
+                max_distance.unwrap_or(8.0 * size),
+            );
+            let mut triangles = Vec::new();
+            for object in &config.objects {
+                let configuration::ObjectsConfig::TriangleMesh {
+                    path, home_chart, ..
+                } = object
+                else {
+                    panic!("expected only meshes");
+                };
+                for t in obj::load(path).unwrap() {
+                    let triangle = triangle_from_config(
+                        &geometry,
+                        CartesianChart::Cartesian,
+                        t.vertices,
+                        t.uvs,
+                        home_chart,
+                    )
+                    .unwrap();
+                    triangles.push((triangle, DEFAULT_FLATNESS_TOLERANCE));
+                }
+            }
+            let validation = triangle_validation::validate(&geometry, &triangles);
+            assert!(!validation.has_warnings(), "{file}: {validation:?}");
+
+            let camera = Point::new_cartesian(0.0, 0.0, 0.0, 0.0);
+            let velocity =
+                resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+            let opts = App::try_parse_from(["gr_raytracer", "render"])
+                .unwrap()
+                .global_opts;
+            assert!(
+                create_scene(&geometry, camera, velocity, opts.clone(), config.clone()).is_ok()
+            );
+            // The camera must be in the cube.
+            let outside = Point::new_cartesian(0.0, 0.0, 3.5, 0.0);
+            let mut sink = Vec::new();
+            assert!(
+                geometry
+                    .render_ray(0, 0, opts, config, outside, &mut sink)
+                    .is_err()
+            );
+        }
+    }
+
     /// The example scene builds: its triangles get their home charts and textures.
     #[test]
     fn the_triangle_example_scene_builds() {
