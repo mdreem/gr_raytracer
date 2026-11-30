@@ -28,7 +28,7 @@ every vertex is placed on S^3 first (planet and head as exact geodesic
 spheres, body parts in normal coordinates around the eye) and then projected.
 
 Output (default directory resources/s3-self-portrait/, committed, 2.5 MB):
-  planet.obj, head.obj (outer shell), helmet.obj (inner shell, the magenta
+  planet.obj, head.obj (outer shell), helmet.obj (inner shell, the olive
   lining seen from inside), torso.obj (a boxy superellipsoid set back behind
   the head), legs.obj (two capsules); fine enough that facets stay below
   about half a pixel at 640 x 640, and far below the flatness tolerance
@@ -40,9 +40,9 @@ And the textures:
               poles lie left and right of the figure, which stands on the
               equator, facing along it.
   hair.png    an azimuthal map centred on the back of the head, its rim the
-              edge of the face opening: brown hair whose strands spiral out of
+              edge of the face opening: auburn hair whose strands spiral out of
               a crown whorl, skin below the nape hairline.
-  helmet.png  the padded inside of the head, magenta so it stands apart from
+  helmet.png  the padded inside of the head, olive quilted fabric, apart from
               hair, skin, clothes and planet.
   shirt.png, trousers.png  striped clothing, so the curvature reads.
 
@@ -856,16 +856,18 @@ def hair_texture(path, opening, size=1024):
     phase = around + 0.9 * np.log(to_crown + 0.05)
     rng = np.random.default_rng(3)
     strands = np.zeros_like(phase)
-    for frequency, weight in ((47, 0.45), (113, 0.35), (229, 0.2)):
+    # Broad strands: the head is seen hugely magnified, so fine ones read as noise.
+    for frequency, weight in ((13, 0.5), (29, 0.3), (61, 0.2)):
         offset = rng.uniform(0, 2 * np.pi)
         wobble = 4 * fractal_noise(phase.shape, frequency, falloff=1.5)
         strands += weight * np.sin(frequency * phase + offset + wobble)
     # Locks: slow variation of brightness across the strands.
     locks = fractal_noise(phase.shape, 11, falloff=1.2)
-    shade = (0.7 + 0.18 * strands) * (0.8 + 0.4 * locks)
-    hair = np.array([70, 45, 28]) * shade[..., None]
-    # Highlights on the upper back, darker towards the sides.
-    hair *= (0.85 + 0.3 * np.clip(-point[..., 1] * 0.5 + 0.5, 0, 1))[..., None]
+    shade = (0.7 + 0.28 * strands) * (0.7 + 0.6 * locks)
+    hair = np.array([140, 62, 30]) * shade[..., None]  # auburn
+    # Sheen: a soft band of highlight across the upper back of the head.
+    band = np.exp(-((point[..., 1] + 0.35) / 0.18) ** 2)[..., None]
+    hair = hair * (1 + 0.35 * band) + 21 * band
     # Hairline: skin below the nape (y > 0.35 at the back) and along the rim of the face.
     nape = point[..., 1] - 0.35 - 0.06 * np.cos(4 * gamma)
     hairline = np.clip(0.5 - nape * 25, 0, 1) * np.clip((0.97 - r / 0.5) * 30, 0, 1)
@@ -882,7 +884,11 @@ def hair_texture(path, opening, size=1024):
 def helmet_texture(path, size=256):
     u, v = np.meshgrid(np.arange(size) / size, np.arange(size) / size)
     quilt = 0.5 + 0.5 * np.cos(2 * np.pi * 12 * (u + v)) * np.cos(2 * np.pi * 12 * (u - v))
-    rgb = np.array([225, 30, 200]) * (0.75 + 0.25 * quilt[..., None])
+    seam = (np.abs(np.cos(2 * np.pi * 12 * (u + v))) < 0.08) | (
+        np.abs(np.cos(2 * np.pi * 12 * (u - v))) < 0.08
+    )
+    rgb = np.array([98, 108, 62]) * (0.7 + 0.3 * quilt[..., None])  # olive quilted fabric
+    rgb[seam] *= 0.75
     save(path, rgb)
 
 
