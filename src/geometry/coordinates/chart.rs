@@ -16,6 +16,11 @@ pub trait Chart: Copy + PartialEq + Debug + Send + Sync + 'static {
     fn azimuth_index(&self) -> Option<usize> {
         None
     }
+    /// Index of the polar angle theta, measured from the axis the azimuth turns about, if the
+    /// chart has one. Near theta = 0 or pi the chart degenerates.
+    fn polar_angle_index(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Everything the renderer requires of a geometry's chart. Implemented automatically for every

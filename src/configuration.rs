@@ -372,7 +372,13 @@ pub enum ObjectsConfig {
         #[serde(default = "default_disc_flux_scale")]
         flux_scale: f64,
     },
-    /// A static, two-sided triangle.
+    /// A static, two-sided triangle, flat in its home chart.
+    ///
+    /// Scene setup checks every triangle once and warns (never fails) when it deviates from
+    /// the triangle flat in the Cartesian view by more than `flatness_tolerance` relative to its
+    /// distance from the origin (seams between triangles in different home charts open by about
+    /// that much), has a vertex near a pole of its home chart, spans more than pi/2 in azimuth,
+    /// reaches inside the horizon or touches a naked singular disc.
     Triangle {
         /// Vertices in the Cartesian view.
         vertices: [(f64, f64, f64); 3],
@@ -383,6 +389,9 @@ pub enum ObjectsConfig {
         home_chart: HomeChartConfig,
         texture: TextureConfig,
         temperature: f64,
+        /// Bound on the relative flatness deviation before scene setup warns; default 1e-4.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flatness_tolerance: Option<f64>,
     },
 }
 
@@ -522,6 +531,7 @@ mod tests {
                         beaming_exponent: 0.0,
                     },
                     temperature: 3000.0,
+                    flatness_tolerance: Some(1e-3),
                 },
                 ObjectsConfig::Triangle {
                     vertices: [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)],
@@ -531,6 +541,7 @@ mod tests {
                         beaming_exponent: 0.0,
                     },
                     temperature: 3000.0,
+                    flatness_tolerance: None,
                 },
             ],
         };

@@ -26,6 +26,7 @@ use crate::rendering::texture::{
     BlackBodyMapper, CheckerMapper, TextureData, TextureMapHandle, TextureMapperFactory,
 };
 use crate::scene_objects::objects::Objects;
+use crate::scene_objects::triangle_validation::{self, DEFAULT_FLATNESS_TOLERANCE};
 use crate::scene_objects::triangles::{Triangle, TriangleMesh};
 use crate::{configuration, scene_objects};
 use log::debug;
@@ -219,6 +220,32 @@ impl NamedChart for KerrChart {
     }
 }
 
+/// A configured triangle in its home chart.
+fn triangle_from_config<G: Geometry>(
+    geometry: &G,
+    reference: G::Chart,
+    vertices: [(f64, f64, f64); 3],
+    uvs: Option<[(f64, f64); 3]>,
+    home_chart_config: &HomeChartConfig,
+) -> Result<Triangle<G::Chart>, RaytracerError>
+where
+    G::Chart: NamedChart,
+{
+    let vertices = vertices.map(|(x, y, z)| Point::new_cartesian(0.0, x, y, z));
+    let chart = home_chart(geometry, home_chart_config, reference, &vertices)?;
+    let mut triangle = Triangle::new(vertices.map(|v| G::Chart::point_from_cartesian(chart, &v)))
+        .map_err(RaytracerError::InvalidConfiguration)?;
+    if let Some(uvs) = uvs {
+        triangle = triangle.with_uvs(uvs.map(|(u, v)| [u, v]));
+    }
+    debug!(
+        "Adding triangle {:?} in {:?}",
+        vertices.map(|v| v.get_spatial_vector_cartesian()),
+        chart
+    );
+    Ok(triangle)
+}
+
 /// Triangles of the scene collected into one mesh.
 struct TriangleGroup<C: GeometryChart> {
     home_chart: C,
@@ -358,6 +385,8 @@ where
     // Triangles sharing a home chart and a material form one mesh, so that each segment is
     // transitioned into a home chart only once.
     let mut triangle_groups: Vec<TriangleGroup<G::Chart>> = Vec::new();
+    // All triangles in configuration order, with their flatness tolerances, for validation.
+    let mut configured_triangles = Vec::new();
     for object in config.objects {
         match object {
             configuration::ObjectsConfig::Sphere {
@@ -514,25 +543,20 @@ where
                 home_chart: home_chart_config,
                 texture,
                 temperature,
+                flatness_tolerance,
             } => {
-                let vertices = vertices.map(|(x, y, z)| Point::new_cartesian(0.0, x, y, z));
-                let chart = home_chart(
+                let triangle = triangle_from_config(
                     geometry,
-                    &home_chart_config,
                     camera_position.chart,
-                    &vertices,
+                    vertices,
+                    uvs,
+                    &home_chart_config,
                 )?;
-                let mut triangle =
-                    Triangle::new(vertices.map(|v| G::Chart::point_from_cartesian(chart, &v)))
-                        .map_err(RaytracerError::InvalidConfiguration)?;
-                if let Some(uvs) = uvs {
-                    triangle = triangle.with_uvs(uvs.map(|(u, v)| [u, v]));
-                }
-                debug!(
-                    "Adding triangle {:?} in {:?}",
-                    vertices.map(|v| v.get_spatial_vector_cartesian()),
-                    triangle.home_chart()
-                );
+                let chart = triangle.home_chart();
+                configured_triangles.push((
+                    triangle.clone(),
+                    flatness_tolerance.unwrap_or(DEFAULT_FLATNESS_TOLERANCE),
+                ));
                 let group = triangle_groups.iter_mut().find(|group| {
                     group.home_chart == chart
                         && group.texture == texture
@@ -550,6 +574,8 @@ where
             }
         }
     }
+    let validation = triangle_validation::validate(geometry, &configured_triangles);
+    validation.log();
     for group in triangle_groups {
         debug!(
             "Adding a mesh of {} triangles in {:?}",
@@ -711,5 +737,46 @@ mod tests {
         let velocity = resolve_camera_velocity(&kerr, &camera, &config.camera_velocity).unwrap();
         // Texture paths are relative to the repository root, where cargo runs the tests.
         assert!(create_scene(&kerr, camera, velocity, opts, config).is_ok());
+    }
+
+    /// The example scene's triangles pass every check.
+    #[test]
+    fn the_triangle_example_scene_validates_cleanly() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scene-definitions/kerr-triangles.toml"
+        );
+        let config: RenderConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let kerr = Kerr::new(1.0, 0.5, 1e-4);
+        let triangles: Vec<_> = config
+            .objects
+            .into_iter()
+            .filter_map(|object| match object {
+                configuration::ObjectsConfig::Triangle {
+                    vertices,
+                    uvs,
+                    home_chart,
+                    flatness_tolerance,
+                    ..
+                } => Some((
+                    triangle_from_config(
+                        &kerr,
+                        kerr.kerr_schild_chart(),
+                        vertices,
+                        uvs,
+                        &home_chart,
+                    )
+                    .unwrap(),
+                    flatness_tolerance.unwrap_or(DEFAULT_FLATNESS_TOLERANCE),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(triangles.len(), 3);
+        for (triangle, _) in &triangles {
+            println!("{:?}", triangle_validation::measure(&kerr, triangle));
+        }
+        let validation = triangle_validation::validate(&kerr, &triangles);
+        assert!(!validation.has_warnings(), "{validation:?}");
     }
 }

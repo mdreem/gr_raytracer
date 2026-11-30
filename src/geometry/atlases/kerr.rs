@@ -42,6 +42,13 @@ impl Chart for KerrChart {
             KerrChart::KerrSchild(_) => None,
         }
     }
+
+    fn polar_angle_index(&self) -> Option<usize> {
+        match self {
+            KerrChart::BoyerLindquist(_) => Some(2),
+            KerrChart::KerrSchild(_) => None,
+        }
+    }
 }
 
 fn r_plus(a: f64, r_s: f64) -> f64 {

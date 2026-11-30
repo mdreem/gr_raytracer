@@ -162,6 +162,11 @@ pub trait Geometry: HasChart + InnerProduct + SupportQuantities + Signature + Sy
     ) -> Option<bool> {
         None
     }
+    /// Radius of a singular disc r = 0 in the plane z = 0 of the Cartesian view that no horizon
+    /// hides (over-extremal Kerr); `None` where there is none.
+    fn singular_disc_radius(&self) -> Option<f64> {
+        None
+    }
     /// Return the invariants along a geodesic, e.g. E and L_z.
     #[allow(dead_code)]
     fn get_constants_of_motion(

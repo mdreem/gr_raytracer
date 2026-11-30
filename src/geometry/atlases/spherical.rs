@@ -17,6 +17,10 @@ impl Chart for SphericalChart {
     fn azimuth_index(&self) -> Option<usize> {
         Some(3)
     }
+
+    fn polar_angle_index(&self) -> Option<usize> {
+        Some(2)
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]

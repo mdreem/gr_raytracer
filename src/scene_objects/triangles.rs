@@ -182,6 +182,12 @@ impl<C: GeometryChart> Triangle<C> {
         self.home_chart
     }
 
+    /// Spatial coordinates of the vertices in the home chart, the azimuth (if any) unwrapped
+    /// around the centroid.
+    pub fn vertices(&self) -> &[Vector3<f64>; 3] {
+        &self.vertices
+    }
+
     /// Texture coordinates at barycentric coordinates (u, v).
     fn uv_at(&self, u: f64, v: f64) -> UVCoordinates {
         let [a, b, c] = &self.uvs;

@@ -35,7 +35,7 @@ See the [image gallery](https://dreevich.dev/gr_raytracer-gallery/) for more ren
 - Geodesic integration with RKF45; `KerrBL` uses separated equations of motion via Carter's constant (therefore faster than `Kerr`).
 - Relativistic shading effects: gravitational and Doppler redshift plus relativistic beaming.
 - Physically motivated emission: black-body spectrum integration in CIE XYZ.
-- Scene primitives: `Sphere`, `Disc`, and Perlin-noise-based `VolumetricDisc`.
+- Scene primitives: `Sphere`, `Disc`, Perlin-noise-based `VolumetricDisc`, and `Triangle`.
 - Flexible materials and textures: bitmap, checker, and black-body mappers.
 - Image output formats: standard image export plus HDR (`.hdr`).
 - Debug and analysis tools: per-pixel ray export and arbitrary ray-at-position export.
@@ -43,6 +43,15 @@ See the [image gallery](https://dreevich.dev/gr_raytracer-gallery/) for more ren
 
 Note: `VolumetricDisc` is primarily a visual effect for accretion-disk appearance rather than a strict physical
 model.
+
+A `Triangle` is flat in its home chart (`home_chart`, by default the integrator's chart at its centroid),
+with vertices given in the Cartesian view; see `scene-definitions/kerr-triangles.toml`. Scene setup checks
+every triangle once and warns, without failing, about triangles that bend away from the Cartesian flat
+triangle by more than `flatness_tolerance` (default `1e-4`, relative to their distance from the origin;
+seams between triangles in different home charts open by up to the sum of two such deviations), have a
+vertex near a pole of their home chart, span more than π/2 in azimuth, reach inside the horizon, or touch
+the singular disc of over-extremal Kerr. Kerr-Schild and Cartesian home charts are exactly flat in the
+Cartesian view.
 
 ## Quick Start
 
