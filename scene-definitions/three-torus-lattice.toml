@@ -1,0 +1,50 @@
+# The empty 3-torus: a cube of side 4 with opposite faces glued, and nothing in it but its
+# edges, drawn as thin rods (x red, y green, z blue, a dark band every unit). Shifted by half
+# a cube, the edges are the three axes through the origin, so three rods give every edge of
+# every copy of the cube. Space is flat and closed; every straight line of sight runs through
+# the copies, and the rods recede to vanishing points like an endless jungle gym. Each copy
+# is dimmed to 0.85 for every wall a ray crossed to reach it (wrap_fade), so the walls
+# crossed read as depth. Rays stop after 16 cube sides (64 units) and show black.
+#
+#   uv run scripts/meshes/generate_three_torus_lattice.py
+celestial_temperature = 0.0
+wrap_fade = 0.85
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+[geometry_type.FlatQuotient]
+kind = "ThreeTorus"
+size = 4.0
+centre = [0.0, 0.0, 0.0]
+max_distance = 64.0
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/three-torus-lattice/rod-x.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/three-torus-lattice/rod-x.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/three-torus-lattice/rod-y.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/three-torus-lattice/rod-y.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/three-torus-lattice/rod-z.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/three-torus-lattice/rod-z.png"

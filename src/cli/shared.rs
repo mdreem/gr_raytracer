@@ -716,6 +716,7 @@ where
     // Enabled by either the per-scene TOML flag or the CLI override.
     scene.curved_star_membership = opts.curved_star_membership || curved_star_membership_config;
     scene.star_magnification_cap = magnification_cap_config.unwrap_or(f64::INFINITY);
+    scene.wrap_fade = config.wrap_fade.unwrap_or(1.0);
     Ok(scene)
 }
 

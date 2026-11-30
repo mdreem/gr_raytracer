@@ -106,10 +106,13 @@ impl<'a, G: Geometry> Objects<'a, G> {
     ) -> Result<Option<Radiance>, RaytracerError> {
         Ok(self
             .hits(y_start, y_end, frequency, remaining_steps, 1)?
-            .pop())
+            .pop()
+            .map(|(color, _)| color))
     }
 
-    /// The colours of all hits along the segment from `y_start` to `y_end`, nearest first.
+    /// The colours of all hits along the segment from `y_start` to `y_end`, nearest first, each
+    /// with the number of walls of a quotient space's fundamental domain the segment crossed
+    /// before it (the copy of the domain it is in, see `Quotient::copies`).
     ///
     /// The step size can be rather large, so several surfaces may lie within one segment: after
     /// each hit the objects are searched again beyond it, until a hit is opaque. Hits less than
@@ -121,7 +124,7 @@ impl<'a, G: Geometry> Objects<'a, G> {
         y_end: &Step<G::Chart>,
         frequency: &RayFrequencyData,
         remaining_steps: &[Step<G::Chart>],
-    ) -> Result<Vec<Radiance>, RaytracerError> {
+    ) -> Result<Vec<(Radiance, usize)>, RaytracerError> {
         self.hits(
             y_start,
             y_end,
@@ -188,7 +191,8 @@ impl<'a, G: Geometry> Objects<'a, G> {
         nearest
     }
 
-    /// The colours of the first `max_hits` hits along the segment, nearest first.
+    /// The colours of the first `max_hits` hits along the segment, nearest first, with the
+    /// index of the copy of the segment each is in.
     fn hits(
         &self,
         y_start: &Step<G::Chart>,
@@ -196,7 +200,7 @@ impl<'a, G: Geometry> Objects<'a, G> {
         frequency: &RayFrequencyData,
         remaining_steps: &[Step<G::Chart>],
         max_hits: usize,
-    ) -> Result<Vec<Radiance>, RaytracerError> {
+    ) -> Result<Vec<(Radiance, usize)>, RaytracerError> {
         let redshift_computer = RedshiftComputer::new(self.geometry);
         let segments = self.segments(y_start, y_end);
         let mut colors = Vec::new();
@@ -236,7 +240,7 @@ impl<'a, G: Geometry> Objects<'a, G> {
                 remaining_steps,
             };
             let color = hittable.color_at_uv(&color_computation_data, self.geometry)?;
-            colors.push(color);
+            colors.push((color, copy));
             if color.opacity() >= 1.0 {
                 break;
             }
@@ -502,7 +506,8 @@ mod tests {
         let hits = objects
             .intersections(&start, &end, &unit_frequency(), &[])
             .unwrap();
-        let opacities: Vec<f64> = hits.iter().map(|hit| hit.opacity()).collect();
+        assert!(hits.iter().all(|&(_, walls)| walls == 0));
+        let opacities: Vec<f64> = hits.iter().map(|(hit, _)| hit.opacity()).collect();
         assert_eq!(opacities.len(), 3, "{opacities:?}");
         assert_abs_diff_eq!(opacities[0], 128.0 / 255.0, epsilon = 1e-12);
         assert_abs_diff_eq!(opacities[1], 128.0 / 255.0, epsilon = 1e-12);
@@ -511,7 +516,7 @@ mod tests {
             .intersects(&start, &end, &unit_frequency(), &[])
             .unwrap()
             .unwrap();
-        assert_eq!(nearest, hits[0]);
+        assert_eq!(nearest, hits[0].0);
     }
 
     /// A straight step between two points of the Cartesian view, expressed in `chart`.

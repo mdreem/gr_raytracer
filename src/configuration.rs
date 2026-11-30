@@ -21,6 +21,12 @@ pub struct RenderConfig {
     /// When omitted, only `celestial_texture` is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub star_catalog: Option<StarCatalogConfig>,
+    /// In a quotient space (`FlatQuotient`, `SphericalQuotient`, `HyperbolicQuotient`), dim
+    /// each copy of an object by this factor for every wall of the fundamental domain the ray
+    /// crossed to reach it: the copy n walls away is seen at `wrap_fade`^n of its brightness,
+    /// as opaque as ever. Unset or 1: every copy as bright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_fade: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, Debug, PartialEq, Clone)]
@@ -608,6 +614,7 @@ mod tests {
             camera_velocity: Default::default(),
             adaptive_sampling: Default::default(),
             star_catalog: None,
+            wrap_fade: None,
             objects: vec![
                 ObjectsConfig::Sphere {
                     radius: 1.0,

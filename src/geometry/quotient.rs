@@ -58,6 +58,10 @@ impl Walls {
         self.len == 0
     }
 
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
     pub fn faces(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
         self.faces[..self.len as usize].iter().map(|&f| f as usize)
     }

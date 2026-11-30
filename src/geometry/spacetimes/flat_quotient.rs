@@ -591,4 +591,70 @@ mod tests {
         );
         assert!(ray.steps.iter().any(|step| !step.walls.is_empty()));
     }
+
+    /// With `wrap_fade`, the copy of a ball beyond n walls is seen at `wrap_fade`^n of its
+    /// brightness, whichever steps the walls were crossed in.
+    #[test]
+    fn wrap_fade_dims_each_copy_by_the_walls_crossed() {
+        use crate::rendering::camera::Camera;
+        use crate::rendering::scene::Scene;
+        use crate::rendering::texture::TextureData;
+        let ball = centre() + Vector3::new(-0.27, -0.41, 0.56);
+        let camera_at = centre() + Vector3::new(0.65, 0.31, 0.06);
+        let geometry = space(FlatQuotientKind::ThreeTorus, 6.0 * SIZE);
+        let domain = &geometry.domain;
+        let beyond = |face: usize| domain.faces()[domain.faces()[face].paired_face].pairing;
+        let brightness = |wrap_fade: f64, image: &Vector3<f64>| {
+            let mut objects = Objects::new(&geometry);
+            let grey = Color::new(200, 200, 200, 255);
+            let uniform = Arc::new(CheckerMapper::new(0.0, 4.0, 4.0, grey, grey));
+            objects.add_object(Box::new(Sphere::new(0.12, uniform, point(&ball), 0.0)));
+            let position = point(&camera_at);
+            let camera = Camera::new(
+                position,
+                FourVector::new(1.0, 0.0, 0.0, 0.0, position),
+                1.0,
+                1,
+                1,
+                0.0,
+                0.0,
+                0.0,
+                &geometry,
+            )
+            .unwrap();
+            let mut scene = Scene::new(
+                IntegrationConfiguration::new(100_000, 1e4, 0.01, 1e-9),
+                objects,
+                TextureData {
+                    celestial_map: texture(),
+                },
+                &geometry,
+                camera,
+                false,
+                0.0,
+            );
+            scene.wrap_fade = wrap_fade;
+            let d = (image - camera_at).normalize();
+            let momentum = FourVector::new(1.0, d[0], d[1], d[2], position);
+            let sample = scene
+                .color_of_ray(&Ray::new(0, 0, position, momentum))
+                .unwrap();
+            assert_eq!(sample.color.opacity(), 1.0);
+            sample.color.y
+        };
+        for (copy, walls) in [
+            (Matrix4::identity(), 0),
+            (beyond(0), 1),
+            (beyond(0) * beyond(3), 2),
+            (beyond(4) * beyond(4), 2),
+            (beyond(0) * beyond(2) * beyond(4), 3),
+        ] {
+            let image = moved(&copy, &ball);
+            let ratio = brightness(0.5, &image) / brightness(1.0, &image);
+            assert!(
+                (ratio - 0.5f64.powi(walls)).abs() < 1e-12,
+                "{walls} walls: {ratio}"
+            );
+        }
+    }
 }
