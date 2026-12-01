@@ -1,0 +1,56 @@
+# The structure of the plain 3-sphere, for comparison with the lattice scenes: the 3-sphere of
+# radius 10 with the quaternionic space's cube and its rods (quaternionic-lattice.toml), but no
+# walls glued. Nothing is copied: a ray that goes all the way round comes back to the camera
+# and passes the same points again, so only the one cube is seen. Gluing its walls with a
+# quarter turn gives quaternionic-lattice.toml and its 8 copies; compare too the 3-torus,
+# where flat space glued by a shift copies the cube without end. Seen from where those are:
+#   --camera-position=0.204382,-0.143067,-0.265696 --theta=-0.7539 --phi=-0.6106 --psi=0.4718
+#
+#   uv run scripts/meshes/generate_domain_lattice.py --space quaternionic
+celestial_temperature = 0.0
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+[geometry_type.HyperSphere]
+radius = 10.0
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/quaternionic-lattice/rods-0.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/quaternionic-lattice/rods-0.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/quaternionic-lattice/rods-1.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/quaternionic-lattice/rods-1.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/quaternionic-lattice/rods-2.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/quaternionic-lattice/rods-2.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/quaternionic-lattice/flag.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/quaternionic-lattice/flag.png"
