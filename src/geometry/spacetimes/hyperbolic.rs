@@ -321,29 +321,41 @@ mod tests {
         Ray::new(0, 0, p, momentum)
     }
 
+    fn integrator(geometry: &Hyperbolic) -> Integrator<'_, Hyperbolic> {
+        Integrator::new(
+            geometry,
+            IntegrationConfiguration::new(100_000, 6.0, 0.01, 1e-10),
+        )
+    }
+
+    const GEOMETRY: Hyperbolic = Hyperbolic {
+        radius: RADIUS,
+        escape_distance: 6.0,
+    };
+
     fn integrate(
         ray: &Ray<PoincareBallChart>,
-        dense: bool,
     ) -> crate::rendering::ray::IntegratedRay<PoincareBallChart> {
-        let geometry = Hyperbolic {
-            radius: RADIUS,
-            escape_distance: 6.0,
-        };
-        let integrator = Integrator::new(
-            &geometry,
-            IntegrationConfiguration::new(100_000, 6.0, 0.01, 1e-10),
-        );
-        let integrated = if dense {
-            integrator.integrate_with_dense_output(ray)
-        } else {
-            integrator.integrate(ray)
-        };
-        let (steps, stop) = integrated.unwrap();
+        let (steps, stop) = integrator(&GEOMETRY).integrate(ray).unwrap();
         assert_eq!(
             stop,
             Some(crate::rendering::integration::integrator::StopReason::CelestialSphereReached)
         );
         steps
+    }
+
+    /// The Hermite curves of the ray's steps.
+    fn integrate_dense(
+        ray: &Ray<PoincareBallChart>,
+    ) -> Vec<crate::rendering::integration::dense_output::DenseRaySegment<PoincareBallChart>> {
+        let (_, segments, stop) = integrator(&GEOMETRY)
+            .integrate_with_dense_output(ray)
+            .unwrap();
+        assert_eq!(
+            stop,
+            Some(crate::rendering::integration::integrator::StopReason::CelestialSphereReached)
+        );
+        segments
     }
 
     #[test]
@@ -384,7 +396,7 @@ mod tests {
     /// Along a diameter the distance travelled, the time coordinate, is 2 R artanh |u|.
     #[test]
     fn distance_along_a_diameter_is_twice_the_artanh() {
-        let steps = integrate(&ray(Vector3::zeros(), Vector3::new(0.3, -0.2, 0.9)), false);
+        let steps = integrate(&ray(Vector3::zeros(), Vector3::new(0.3, -0.2, 0.9)));
         for step in &steps.steps {
             let u = Vector3::new(step.x[1], step.x[2], step.x[3]);
             assert!((step.x[0] - 2.0 * RADIUS * u.norm().atanh()).abs() < 1e-7);
@@ -398,7 +410,7 @@ mod tests {
     fn rays_follow_circles_orthogonal_to_the_boundary() {
         let u = Vector3::new(0.4, 0.1, -0.3);
         let n = Vector3::new(-0.2, 0.7, 0.4).normalize();
-        let steps = integrate(&ray(u, n), false);
+        let steps = integrate(&ray(u, n));
         let a = hyperboloid(&u);
         let p = Point::new(0.0, u[0], u[1], u[2], PoincareBallChart::Ball);
         let t = embedding_differential(&u, &n) / conformal_factor(&p);
@@ -441,12 +453,10 @@ mod tests {
         for (d, r) in [(1.0, 0.4), (2.5, 0.7), (4.0, 0.3)] {
             let camera = Vector3::new(0.0, 0.0, -(d / (2.0 * RADIUS)).tanh());
             let closest = |alpha: f64| {
-                let steps = integrate(
-                    &ray(camera, Vector3::new(alpha.sin(), 0.0, alpha.cos())),
-                    true,
-                );
+                let segments =
+                    integrate_dense(&ray(camera, Vector3::new(alpha.sin(), 0.0, alpha.cos())));
                 let mut nearest = f64::INFINITY;
-                for segment in steps.dense_segments() {
+                for segment in &segments {
                     for k in 0..=200 {
                         let x = segment.sample(k as f64 / 200.0).unwrap().x;
                         let u = Vector3::new(x[1], x[2], x[3]).norm();
