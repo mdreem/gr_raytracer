@@ -10,12 +10,13 @@ use crate::rendering::integration::dense_output::DenseRaySegment;
 use crate::rendering::integration::integrator::StopReason::{
     CelestialSphereReached, CoordinateIsNan, HorizonReached,
 };
-use crate::rendering::integration::runge_kutta::rkf45;
 #[cfg(test)]
 use crate::rendering::integration::runge_kutta::rkf45_with_dense_output;
+use crate::rendering::integration::runge_kutta::{AcceptedStep, rkf45};
 use crate::rendering::integration::state::{EquationOfMotionState, get_position};
 use crate::rendering::ray::{IntegratedRay, Ray};
 use log::debug;
+use nalgebra::Const;
 #[cfg(test)]
 use std::rc::Rc;
 
@@ -128,8 +129,7 @@ trait Stepper<C: Chart> {
     /// and after each chart switch.
     fn solver_created(&mut self, _momentum: &FourVector<C>) {}
 
-    /// The state after one accepted step from `y` at `t`, the step taken and the next one
-    /// suggested.
+    /// One accepted step from `y` at `t`.
     fn advance(
         &mut self,
         y: &EquationOfMotionState,
@@ -138,7 +138,7 @@ trait Stepper<C: Chart> {
         epsilon: f64,
         solver: &dyn GeodesicSolver<Chart = C>,
         step: usize,
-    ) -> Result<(EquationOfMotionState, f64, f64), RaytracerError>;
+    ) -> Result<AcceptedStep<Const<8>>, RaytracerError>;
 }
 
 struct Plain;
@@ -152,7 +152,7 @@ impl<C: Chart> Stepper<C> for Plain {
         epsilon: f64,
         solver: &dyn GeodesicSolver<Chart = C>,
         _step: usize,
-    ) -> Result<(EquationOfMotionState, f64, f64), RaytracerError> {
+    ) -> Result<AcceptedStep<Const<8>>, RaytracerError> {
         rkf45(y, t, h, epsilon, solver)
     }
 }
@@ -188,13 +188,17 @@ impl<G: Geometry> Stepper<G::Chart> for DenseOutput<'_, G> {
         epsilon: f64,
         solver: &dyn GeodesicSolver<Chart = G::Chart>,
         step: usize,
-    ) -> Result<(EquationOfMotionState, f64, f64), RaytracerError> {
+    ) -> Result<AcceptedStep<Const<8>>, RaytracerError> {
         let (output, h_next) = rkf45_with_dense_output(y, t, h, epsilon, solver)?;
-        let (y_new, h_taken) = (*output.end_state(), output.step_size());
+        let accepted = AcceptedStep {
+            state: *output.end_state(),
+            h_taken: output.step_size(),
+            h_next,
+        };
         let decoder = Rc::clone(self.solver.as_ref().expect("solver_created comes first"));
         self.segments
             .push(DenseRaySegment::new(output, decoder, step));
-        Ok((y_new, h_taken, h_next))
+        Ok(accepted)
     }
 }
 
@@ -260,7 +264,7 @@ impl<G: Geometry> Integrator<'_, G> {
         let mut previous_chart = initial_chart;
         for i in 1..self.integration_configuration.max_steps {
             let last_y = y;
-            let (y_new, h_taken, h_next) = stepper.advance(
+            let step = stepper.advance(
                 &y,
                 t,
                 h,
@@ -268,11 +272,11 @@ impl<G: Geometry> Integrator<'_, G> {
                 &*geodesic_solver,
                 i - 1,
             )?;
-            y = y_new;
+            y = step.state;
             // Advance the solver parameter by the step actually taken, and carry
             // the controller's suggestion into the next iteration.
-            t += h_taken;
-            h = h_next;
+            t += step.h_taken;
+            h = step.h_next;
 
             let x_previous_chart = Point::new(y[0], y[1], y[2], y[3], previous_chart);
             let p_previous_chart = geodesic_solver.momentum_from_state(&y);
