@@ -1,0 +1,89 @@
+# Your own copies in the quaternionic space S^3/Q8: the 3-sphere of radius 1 modulo the
+# quaternion group {+-1, +-i, +-j, +-k}, acting by left multiplication. The fundamental domain
+# is a spherical cube of inradius pi R / 4 around the north pole, the origin of the Cartesian
+# view, opposite faces glued with a quarter turn; its 8 copies tile the 3-sphere. The figure is
+# the 3-sphere self-portrait's (resources/s3-self-portrait/), camera at its eye, which fits
+# inside the cube's insphere. Compare quaternionic-lattice.toml for the cube's structure.
+#
+# -1 is in the group, so every ray comes back to where it started after pi R (max_distance
+# defaults to pi R): a ray that misses every copy shows the back of your own head.
+#
+#   --camera-position=0,0,0
+celestial_temperature = 0.0
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+[geometry_type.SphericalQuotient]
+kind = "Quaternionic"
+radius = 1.0
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/s3-self-portrait/planet.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/s3-self-portrait/planet.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/s3-self-portrait/hair.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/hair.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/s3-self-portrait/skin.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/skin.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/s3-self-portrait/eyes.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/eyes.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/s3-self-portrait/shirt.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/shirt.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/s3-self-portrait/trousers.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/trousers.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/s3-self-portrait/shoes.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/shoes.png"
