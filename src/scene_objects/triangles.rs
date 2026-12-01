@@ -20,6 +20,15 @@ const BARYCENTRIC_TOLERANCE: f64 = 1e-12;
 /// rejects a segment that the full test hits.
 const BOUNDS_TOLERANCE: f64 = 1e-9;
 
+/// Samples per edge when bounding a mesh's distance from the view's origin; the bounds are
+/// widened by the samples' spacing, so the nearest point need not be one of them.
+const VIEW_RADIUS_SAMPLES: usize = 8;
+/// Relative slack on the view-radius bounds of meshes and segments. A triangle is flat in its
+/// home chart, not in the view, and the segment's curve in its own chart and in the home chart
+/// are two interpolants of the same geodesic; validation warns long before either differs by
+/// this much.
+const VIEW_RADIUS_SLACK: f64 = 1e-2;
+
 /// The Hermite curve of a segment in a home chart, ready to be intersected with the triangles
 /// there: transitioned once, its azimuth (if the chart has one) starting in [-pi, pi], and with the
 /// bounding box of its Bézier control points. On s in [0, 1] the cubic Hermite curve is the cubic
@@ -467,6 +476,43 @@ pub struct TriangleMesh<C: GeometryChart> {
     texture_mapper: TextureMapHandle,
     /// The triangles are static emitters of constant temperature, like `Sphere`.
     temperature: f64,
+    /// Bounds on the triangles' distance from the origin of the Cartesian view, with slack: a
+    /// segment whose curve stays outside them misses the mesh, found without transitioning it
+    /// into the home chart.
+    view_radius: (f64, f64),
+}
+
+/// Bounds on the distance from the origin of the Cartesian view of the triangles' points:
+/// barycentric samples of each triangle in its home chart, widened by the samples' spacing and
+/// by `VIEW_RADIUS_SLACK`.
+fn view_radius_of<C: GeometryChart>(triangles: &[Triangle<C>]) -> (f64, f64) {
+    let n = VIEW_RADIUS_SAMPLES;
+    let (mut near, mut far) = (f64::INFINITY, 0.0_f64);
+    for triangle in triangles {
+        let view = |p: Vector3<f64>| {
+            let point = Point::new(0.0, p[0], p[1], p[2], triangle.home_chart);
+            let v = C::point_to_cartesian(&point).vector;
+            Vector3::new(v[1], v[2], v[3])
+        };
+        let [a, b, c] = triangle.vertices;
+        let corners = [view(a), view(b), view(c)];
+        let spacing = (0..3)
+            .map(|i| (corners[i] - corners[(i + 1) % 3]).norm())
+            .fold(0.0, f64::max)
+            / n as f64;
+        for i in 0..=n {
+            for j in 0..=n - i {
+                let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
+                let r = view(a + u * (b - a) + v * (c - a)).norm();
+                near = near.min(r - spacing);
+                far = far.max(r + spacing);
+            }
+        }
+    }
+    (
+        (near * (1.0 - VIEW_RADIUS_SLACK)).max(0.0),
+        far * (1.0 + VIEW_RADIUS_SLACK),
+    )
 }
 
 impl<C: GeometryChart> TriangleMesh<C> {
@@ -483,13 +529,29 @@ impl<C: GeometryChart> TriangleMesh<C> {
             return Err("the triangles of a mesh must share their home chart".to_string());
         }
         let bvh = Bvh::new(&triangles.iter().map(|t| t.bounds).collect::<Vec<_>>());
+        let view_radius = view_radius_of(&triangles);
         Ok(TriangleMesh {
             home_chart,
             triangles,
             bvh,
             texture_mapper,
             temperature,
+            view_radius,
         })
+    }
+
+    /// Whether the segment's curve stays nearer to or farther from the view's origin than every
+    /// triangle, judged from the Bézier hull of its curve in its own chart: most segments of a
+    /// ray, far from the mesh, are rejected here without a chart transition.
+    pub(crate) fn misses_view_radius(&self, segment: &Segment<C>) -> bool {
+        let hull = bezier_hull(&segment.hermite_coefficients());
+        let (near, far) = segment
+            .start
+            .x
+            .chart
+            .view_radius_bounds(&hull.min, &hull.max);
+        let (mesh_near, mesh_far) = self.view_radius;
+        far * (1.0 + VIEW_RADIUS_SLACK) < mesh_near || near * (1.0 - VIEW_RADIUS_SLACK) > mesh_far
     }
 
     /// The nearest hit of `curve` and the index of the triangle hit. Only triangles whose
@@ -559,6 +621,9 @@ impl<C: GeometryChart> Hittable<C> for TriangleMesh<C> {
         segment: &Segment<C>,
         _geometry: &dyn Geometry<Chart = C>,
     ) -> Option<Intersection<C>> {
+        if self.misses_view_radius(segment) {
+            return None;
+        }
         let (i, hit) = self.nearest_hit(&HomeCurve::new(segment, self.home_chart))?;
         Some(self.triangles[i].intersection(&hit))
     }
@@ -1144,15 +1209,18 @@ mod tests {
         }
 
         /// Compare the nearest hit of a random mesh around `curve`, found through its hierarchy,
-        /// with its triangles tested in turn, with and without culling. True if it is hit.
+        /// with its triangles tested in turn, with and without culling. The view-radius test
+        /// must not reject `segment` (whose curve `curve` is) when it hits. True if it is hit.
         fn compare_mesh<C: GeometryChart>(
             random: &mut Random,
+            segment: &Segment<C>,
             curve: &HomeCurve,
             home: C,
             size: &Vector3<f64>,
         ) -> bool {
             let mesh = random_mesh(random, curve, home, size);
             let hit = mesh.nearest_hit(curve);
+            assert!(hit.is_none() || !mesh.misses_view_radius(segment));
             assert_eq!(hit_bits(hit), hit_bits(mesh.nearest_hit_linear(curve)));
             assert_eq!(
                 hit_bits(hit),
@@ -1172,17 +1240,54 @@ mod tests {
                     Case::Cartesian(segment) => {
                         let home = CartesianChart::Cartesian;
                         let curve = HomeCurve::new(&segment, home);
-                        compare_mesh(&mut random, &curve, home, &CARTESIAN_SIZE)
+                        compare_mesh(&mut random, &segment, &curve, home, &CARTESIAN_SIZE)
                     }
                     Case::Spherical(segment, home) => {
                         let curve = HomeCurve::new(&segment, home);
-                        compare_mesh(&mut random, &curve, home, &SPHERICAL_SIZE)
+                        compare_mesh(&mut random, &segment, &curve, home, &SPHERICAL_SIZE)
                     }
                 };
                 hits += hit as usize;
             }
             println!("{hits} of 3000 meshes hit");
             assert!(hits > 1000);
+        }
+
+        /// The view-radius test rejects segments that stay nearer to or farther from the origin
+        /// than a mesh, and keeps those that cross its shell.
+        #[test]
+        fn segments_outside_a_mesh_s_view_radius_are_rejected() {
+            let geometry = Schwarzschild::new(2.0, 1e-4);
+            let home = rotated(0.0);
+            let vertex = |r: f64, theta: f64, phi: f64| Point::new(0.0, r, theta, phi, home);
+            let triangle = Triangle::new([
+                vertex(10.0, 1.5, 0.0),
+                vertex(10.5, 1.6, 0.1),
+                vertex(10.0, 1.7, -0.1),
+            ])
+            .unwrap();
+            let mesh = TriangleMesh::new(vec![triangle], checker(), 0.0).unwrap();
+            let segment = |r0: f64, r1: f64| {
+                Segment::new(
+                    &step(
+                        Vector3::new(r0, 1.6, 0.0),
+                        Vector3::new(r1 - r0, 0.0, 0.0),
+                        0.0,
+                        home,
+                    ),
+                    &step(
+                        Vector3::new(r1, 1.6, 0.0),
+                        Vector3::new(r1 - r0, 0.0, 0.0),
+                        1.0,
+                        home,
+                    ),
+                    &geometry,
+                )
+            };
+            assert!(mesh.misses_view_radius(&segment(100.0, 90.0)));
+            assert!(mesh.misses_view_radius(&segment(4.0, 5.0)));
+            assert!(!mesh.misses_view_radius(&segment(12.0, 8.0)));
+            assert!(mesh.intersects(&segment(12.0, 8.0), &geometry).is_some());
         }
 
         /// Rays passing just outside an edge, within the barycentric tolerance, hit the triangle
@@ -1325,18 +1430,25 @@ mod tests {
                 mesh.nearest_hit(&HomeCurve::new(segment, home))
                     .map(|(_, hit)| hit.s)
             });
+            let geometry = Schwarzschild::new(2.0, 1e-4);
+            let (rejecting, rejecting_hits) = time(&segments, |segment| {
+                mesh.intersects(segment, &geometry).map(|_| 0.0)
+            });
             assert_eq!(unculled_hits, culled_hits);
             assert_eq!(unculled_hits, grouped_hits);
             assert_eq!(unculled_hits, hierarchy_hits);
+            assert_eq!(unculled_hits, rejecting_hits);
             println!(
                 "{} segments x {} triangles, {unculled_hits} hits: unculled {unculled:.3} s; \
                  bounding boxes {culled:.3} s ({:.1}x); one transition per mesh {grouped:.3} s \
-                 ({:.1}x); hierarchy {hierarchy:.4} s ({:.0}x)",
+                 ({:.1}x); hierarchy {hierarchy:.4} s ({:.0}x); with the view-radius test \
+                 {rejecting:.4} s ({:.0}x)",
                 segments.len(),
                 triangles.len(),
                 unculled / culled,
                 unculled / grouped,
-                unculled / hierarchy
+                unculled / hierarchy,
+                unculled / rejecting
             );
         }
     }

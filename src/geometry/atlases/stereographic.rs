@@ -24,6 +24,15 @@ impl Chart for StereographicChart {
             WithSouthPole => -1.0,
         }
     }
+
+    /// The view is the north chart; the south chart is its inversion, u -> u / |u|².
+    fn view_radius_bounds(&self, min: &Vector3<f64>, max: &Vector3<f64>) -> (f64, f64) {
+        let (near, far) = crate::geometry::coordinates::chart::box_radius_bounds(min, max);
+        match self {
+            WithNorthPole => (near, far),
+            WithSouthPole => (1.0 / far, 1.0 / near),
+        }
+    }
 }
 
 impl Atlas for StereographicChart {
