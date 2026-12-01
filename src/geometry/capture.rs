@@ -151,24 +151,53 @@ pub fn photon_captured(
     }
 }
 
+/// What `photon_captured` needs to know about a photon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct KerrInvariants {
+    /// λ = L_z / E.
+    lambda: f64,
+    /// η = Q / E², with Q the Carter constant.
+    eta: f64,
+    /// The Boyer-Lindquist radius.
+    r: f64,
+    /// Whether r grows along the curve in the direction it is traced.
+    outgoing: bool,
+}
+
+/// A photon's momentum components in either Kerr chart, from which its invariants follow.
+struct LocalMomentum {
+    r: f64,
+    cos_theta: f64,
+    energy: f64,
+    l_z: f64,
+    p_theta: f64,
+    /// L_z / sin θ, kept separately because it stays finite on the axis.
+    l_z_over_sin: f64,
+    /// A quantity with the sign of dr/dσ.
+    dr: f64,
+}
+
 /// λ, η, the BL radius and the sign of dr/dσ for a photon momentum in either
 /// Kerr chart. The curve is classified in the direction it is traced; R is
 /// even in (E, L_z), so a past-directed momentum (the renderer traces rays
 /// backwards from the camera) gives the same λ and η as its reverse.
-fn kerr_invariants(
-    r_s: f64,
-    a: f64,
-    momentum: &FourVector<KerrChart>,
-) -> Option<(f64, f64, f64, bool)> {
+fn kerr_invariants(r_s: f64, a: f64, momentum: &FourVector<KerrChart>) -> Option<KerrInvariants> {
     let at = &momentum.at;
-    // (r, cos θ, E, L_z, p_θ, L_z / sin θ, a quantity with the sign of dr/dσ)
-    let (r, cos_t, e, l_z, p_theta, l_z_over_sin, dr) = match at.chart {
+    let local = match at.chart {
         KerrChart::BoyerLindquist(_) => {
             let (r, theta) = (at[1], at[2]);
             let p = metric_bl(r_s, a, r, theta) * momentum.vector;
             // The BL chart is singular on the axis; the floor keeps this finite.
             let l_z_over_sin = p[3] / theta.sin().abs().max(1e-14);
-            (r, theta.cos(), -p[0], p[3], p[2], l_z_over_sin, momentum[1])
+            LocalMomentum {
+                r,
+                cos_theta: theta.cos(),
+                energy: -p[0],
+                l_z: p[3],
+                p_theta: p[2],
+                l_z_over_sin,
+                dr: momentum[1],
+            }
         }
         KerrChart::KerrSchild(_) => {
             let (x, y, z) = (at[1], at[2], at[3]);
@@ -198,17 +227,26 @@ fn kerr_invariants(
             // regular there, at the same φ as p_θ's.
             let (sin_p, cos_p) = phi_ks.sin_cos();
             let l_z_over_sin = -(r * sin_p + a * cos_p) * p[1] + (r * cos_p - a * sin_p) * p[2];
-            (
+            LocalMomentum {
                 r,
-                cos_t,
-                -p[0],
-                -y * p[1] + x * p[2],
-                p.dot(&d_theta),
+                cos_theta: cos_t,
+                energy: -p[0],
+                l_z: -y * p[1] + x * p[2],
+                p_theta: p.dot(&d_theta),
                 l_z_over_sin,
                 dr,
-            )
+            }
         }
     };
+    let LocalMomentum {
+        r,
+        cos_theta,
+        energy: e,
+        l_z,
+        p_theta,
+        l_z_over_sin,
+        dr,
+    } = local;
     // Also rejects a NaN E.
     if e.abs().partial_cmp(&(MIN_ENERGY * momentum.vector.amax()))
         != Some(std::cmp::Ordering::Greater)
@@ -216,14 +254,25 @@ fn kerr_invariants(
         return None;
     }
     // Carter constant (photon form), Q = p_θ² + cos²θ (L_z² / sin²θ − a² E²).
-    let q = p_theta * p_theta + cos_t * cos_t * (l_z_over_sin * l_z_over_sin - a * a * e * e);
-    Some((l_z / e, q / (e * e), r, dr > 0.0))
+    let q =
+        p_theta * p_theta + cos_theta * cos_theta * (l_z_over_sin * l_z_over_sin - a * a * e * e);
+    Some(KerrInvariants {
+        lambda: l_z / e,
+        eta: q / (e * e),
+        r,
+        outgoing: dr > 0.0,
+    })
 }
 
 /// `photon_captured` for a photon momentum in either Kerr chart.
 pub fn kerr_capture(r_s: f64, a: f64, momentum: &FourVector<KerrChart>) -> Option<bool> {
     outer_horizon(r_s, a)?;
-    let (lambda, eta, r, outgoing) = kerr_invariants(r_s, a, momentum)?;
+    let KerrInvariants {
+        lambda,
+        eta,
+        r,
+        outgoing,
+    } = kerr_invariants(r_s, a, momentum)?;
     photon_captured(r_s, a, lambda, eta, r, outgoing)
 }
 
@@ -376,8 +425,18 @@ mod tests {
             let momentum = FourVector::new(v[0], v[1], v[2], v[3], x);
             let in_ks = bl.transition_four_vector(&momentum, ks);
 
-            let (l1, e1, r1, o1) = kerr_invariants(r_s, a, &momentum).unwrap();
-            let (l2, e2, r2, o2) = kerr_invariants(r_s, a, &in_ks).unwrap();
+            let KerrInvariants {
+                lambda: l1,
+                eta: e1,
+                r: r1,
+                outgoing: o1,
+            } = kerr_invariants(r_s, a, &momentum).unwrap();
+            let KerrInvariants {
+                lambda: l2,
+                eta: e2,
+                r: r2,
+                outgoing: o2,
+            } = kerr_invariants(r_s, a, &in_ks).unwrap();
             assert!((l1 - l2).abs() < 1e-8 * (1.0 + l1.abs()), "{l1} vs {l2}");
             assert!((e1 - e2).abs() < 1e-8 * (1.0 + e1.abs()), "{e1} vs {e2}");
             assert!((r1 - r2).abs() < 1e-9 * r1);
@@ -408,7 +467,7 @@ mod tests {
             let c = v.dot(&(g * v));
             let t = (-b - (b * b - g[(0, 0)] * c).sqrt()) / g[(0, 0)];
             let momentum = FourVector::new(t, v[1], v[2], v[3], Point::new(0.0, x, y, z, ks));
-            kerr_invariants(r_s, a, &momentum).unwrap().1
+            kerr_invariants(r_s, a, &momentum).unwrap().eta
         };
         let on_axis = eta_at(0.0);
         assert!(on_axis > 0.0, "{on_axis}");
