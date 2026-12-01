@@ -34,7 +34,6 @@ use crate::scene_objects::triangles::{Triangle, TriangleMesh};
 use crate::{configuration, scene_objects};
 use log::{debug, info, warn};
 use nalgebra::Vector3;
-use std::f64::consts::PI;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -415,7 +414,8 @@ where
     let camera = Camera::new(
         camera_position,
         camera_momentum,
-        PI / 4.0,
+        // The camera's alpha is half the edge-to-edge angle.
+        opts.fov.to_radians() / 2.0,
         opts.height,
         opts.width,
         opts.phi,
