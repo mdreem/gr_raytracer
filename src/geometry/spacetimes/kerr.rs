@@ -870,7 +870,7 @@ mod tests {
         let position = ks(&geometry, 0.0, 0.0, 3.0, 0.0);
         let velocity = geometry.get_circular_orbit_velocity_at(&position).unwrap();
 
-        assert_abs_diff_eq!(velocity[0], 1.414213562373095, epsilon = 1e-8);
+        assert_abs_diff_eq!(velocity[0], std::f64::consts::SQRT_2, epsilon = 1e-8);
         assert_abs_diff_eq!(velocity[1], -0.5773502691896257, epsilon = 1e-8);
         assert_abs_diff_eq!(velocity[2], 0.0, epsilon = 1e-8);
         assert_abs_diff_eq!(velocity[3], 0.0, epsilon = 1e-8);

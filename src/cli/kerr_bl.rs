@@ -124,6 +124,9 @@ mod tests {
 
     /// Global options for the README photon-ring crop: the hero camera at
     /// 7680x4320, so one pixel lands on the shadow's limb.
+    // theta is the README command's -3.14159, not -π: the tests count pixels
+    // in exactly that framing.
+    #[allow(clippy::approx_constant)]
     fn photon_ring_opts(epsilon: f64) -> GlobalOpts {
         GlobalOpts {
             exposure: 1.0,
