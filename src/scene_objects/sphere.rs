@@ -7,7 +7,7 @@ use crate::rendering::error::RaytracerError;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
 use crate::rendering::texture::{TextureMapHandle, UVCoordinates};
-use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection};
+use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
 use nalgebra::Vector3;
 use std::f64::consts::PI;
 
@@ -61,15 +61,15 @@ fn solve_for_t(y_start_spatial: Vector3<f64>, direction: Vector3<f64>, r: f64) -
 }
 
 impl<C: GeometryChart> Hittable<C> for Sphere {
-    // y_start and y_end have to be Cartesian.
+    // The sphere is defined in the Cartesian view: intersect the chord between the segment's ends
+    // there.
     fn intersects(
         &self,
-        y_start: &Step<C>,
-        y_end: &Step<C>,
+        segment: &Segment<C>,
         _geometry: &dyn Geometry<Chart = C>,
-    ) -> Option<Intersection<CartesianChart>> {
-        let y_start_cartesian = y_start.x.to_cartesian();
-        let y_end_cartesian = y_end.x.to_cartesian();
+    ) -> Option<Intersection<C>> {
+        let y_start_cartesian = segment.start.x.to_cartesian();
+        let y_end_cartesian = segment.end.x.to_cartesian();
 
         let neg_position = -self.position;
         let y_start_shifted = y_start_cartesian + neg_position;
@@ -117,8 +117,11 @@ impl<C: GeometryChart> Hittable<C> for Sphere {
 
         Some(Intersection {
             uv: UVCoordinates { u: 1.0 - u, v },
-            intersection_point: point_on_sphere_world,
-            t,
+            intersection_point: C::point_from_cartesian(
+                segment.start.x.chart,
+                &point_on_sphere_world,
+            ),
+            s: t,
         })
     }
 
@@ -158,9 +161,9 @@ impl<C: GeometryChart> Hittable<C> for Sphere {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::point::Point;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::rendering::light::color::Color;
     use crate::rendering::texture::CheckerMapper;
     use crate::scene_objects::hittable::Hittable;
@@ -176,6 +179,13 @@ mod tests {
             t: 0.0,
             step: 0,
         }
+    }
+
+    fn segment(
+        start: Point<CartesianChart>,
+        end: Point<CartesianChart>,
+    ) -> Segment<CartesianChart> {
+        Segment::new(&as_step(start), &as_step(end), &EuclideanSpace::new())
     }
 
     fn create_sphere_at(x: f64, y: f64, z: f64) -> Sphere {
@@ -201,7 +211,7 @@ mod tests {
 
         assert!(
             sphere
-                .intersects(&as_step(y_start), &as_step(y_end), &EuclideanSpace::new())
+                .intersects(&segment(y_start, y_end), &EuclideanSpace::new())
                 .is_some()
         );
     }
@@ -214,7 +224,7 @@ mod tests {
 
         assert!(
             sphere
-                .intersects(&as_step(y_start), &as_step(y_end), &EuclideanSpace::new())
+                .intersects(&segment(y_start, y_end), &EuclideanSpace::new())
                 .is_none()
         );
     }
@@ -227,7 +237,7 @@ mod tests {
 
         assert!(
             sphere
-                .intersects(&as_step(y_start), &as_step(y_end), &EuclideanSpace::new())
+                .intersects(&segment(y_start, y_end), &EuclideanSpace::new())
                 .is_some()
         );
     }
@@ -240,7 +250,7 @@ mod tests {
 
         assert!(
             sphere
-                .intersects(&as_step(y_start), &as_step(y_end), &EuclideanSpace::new())
+                .intersects(&segment(y_start, y_end), &EuclideanSpace::new())
                 .is_none()
         );
     }
@@ -257,7 +267,7 @@ mod tests {
         let y_end = Point::new_cartesian(0.0, 0.0, 0.0, 19.5);
 
         let intersection = sphere
-            .intersects(&as_step(y_start), &as_step(y_end), &EuclideanSpace::new())
+            .intersects(&segment(y_start, y_end), &EuclideanSpace::new())
             .expect("ray should hit sphere");
         let hit = intersection
             .intersection_point

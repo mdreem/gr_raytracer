@@ -1,0 +1,54 @@
+# Triangles around a Kerr black hole: a checkered panel of two triangles
+# behind the hole, lensed into a ring, and a small glowing triangle in front.
+# Vertices are given in the Cartesian view. Each triangle is flat in its home
+# chart: Kerr-Schild here, the integrator's chart and the Cartesian view of
+# Kerr, so the triangles are flat in that view too. (In Boyer-Lindquist the
+# glowing triangle would bulge by 1.2% of its distance from the hole, and
+# scene setup would warn about it.)
+celestial_temperature = 0.0
+
+[celestial_texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/celestial.png"
+
+[geometry_type.Kerr]
+radius = 1.0
+a = 0.5
+horizon_epsilon = 1e-4
+
+[[objects]]
+
+[objects.Triangle]
+vertices = [[6.0, -5.0, -5.0], [6.0, 5.0, -5.0], [6.0, 5.0, 5.0]]
+uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
+temperature = 0.0
+
+[objects.Triangle.texture.Checker]
+beaming_exponent = 0.0
+width = 10.0
+height = 10.0
+color1 = [230, 230, 230]
+color2 = [40, 90, 200]
+
+[[objects]]
+
+[objects.Triangle]
+vertices = [[6.0, -5.0, -5.0], [6.0, 5.0, 5.0], [6.0, -5.0, 5.0]]
+uvs = [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+temperature = 0.0
+
+[objects.Triangle.texture.Checker]
+beaming_exponent = 0.0
+width = 10.0
+height = 10.0
+color1 = [230, 230, 230]
+color2 = [40, 90, 200]
+
+[[objects]]
+
+[objects.Triangle]
+vertices = [[-3.0, 1.2, 0.5], [-2.6, 1.9, 1.0], [-3.3, 1.6, 1.4]]
+temperature = 6000.0
+
+[objects.Triangle.texture.BlackBody]
+beaming_exponent = 0.0

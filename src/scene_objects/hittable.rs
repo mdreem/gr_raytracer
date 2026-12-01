@@ -1,18 +1,106 @@
-use crate::geometry::coordinates::cartesian::CartesianChart;
 use crate::geometry::coordinates::chart::{Chart, GeometryChart};
 use crate::geometry::coordinates::conversion::CartesianConvertible;
+use crate::geometry::four_vector::FourVector;
 use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
+use crate::geometry::spherical_coordinates_helper::azimuth_near;
 use crate::rendering::error::RaytracerError;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
 use crate::rendering::light::redshift::RayFrequencyData;
 use crate::rendering::texture::{TemperatureData, UVCoordinates};
+use nalgebra::Vector4;
 
 pub struct Intersection<C: Chart> {
     pub uv: UVCoordinates,
+    /// The hit point, in any chart of the geometry's atlas: objects report it in the chart they
+    /// are defined in, `Objects` transitions it into the chart of the segment.
     pub intersection_point: Point<C>,
-    pub t: f64,
+    /// Segment parameter of the hit in [0, 1], from the segment's start to its end. Orders the
+    /// hits of different objects along the ray.
+    pub s: f64,
+}
+
+/// One integration step of a ray, from `start` to `end`, both in the same chart. Objects
+/// intersect the curve between the two steps and report hits by the segment parameter
+/// s in [0, 1].
+///
+/// The curve is the cubic Hermite segment through both ends' positions and velocities, fourth
+/// order in the step size in any chart; the straight chord is only second order, and in curved
+/// coordinates (r, theta, phi) visibly off for long steps. The velocities are derivatives by the
+/// solver's parameter `Step::t`, which is the affine parameter for most geometries and Mino time
+/// for KerrBL: there they are the momentum scaled by `Geometry::step_parameter_scale`, the same
+/// derivatives the integrator's dense output interpolates with.
+#[derive(Clone)]
+pub struct Segment<C: GeometryChart> {
+    pub start: Step<C>,
+    pub end: Step<C>,
+    velocity_start: FourVector<C>,
+    velocity_end: FourVector<C>,
+}
+
+impl<C: GeometryChart> Segment<C> {
+    pub fn new(start: &Step<C>, end: &Step<C>, geometry: &dyn Geometry<Chart = C>) -> Self {
+        debug_assert_eq!(start.x.chart, end.x.chart);
+        Segment {
+            start: start.clone(),
+            end: end.clone(),
+            velocity_start: geometry.step_parameter_scale(&start.x) * start.p,
+            velocity_end: geometry.step_parameter_scale(&end.x) * end.p,
+        }
+    }
+
+    pub fn chart(&self) -> C {
+        self.start.x.chart
+    }
+
+    /// The same segment with both ends, momenta and velocities transitioned into `chart` through
+    /// the atlas. The Hermite curve built there from the transitioned ends is a different cubic
+    /// than the one in the original chart, but approximates the same geodesic to the same order.
+    pub fn in_chart(&self, chart: C) -> Segment<C> {
+        let transition = |v: &FourVector<C>| v.at.chart.transition_four_vector(v, chart);
+        Segment {
+            start: self.start.in_chart(chart),
+            end: self.end.in_chart(chart),
+            velocity_start: transition(&self.velocity_start),
+            velocity_end: transition(&self.velocity_end),
+        }
+    }
+
+    /// Shift the azimuth of both ends by multiples of 2 pi: the start to within pi of
+    /// `reference`, the end to within pi of the start. Only for charts with an azimuth; assumes
+    /// the segment sweeps less than pi in azimuth, which holds away from the chart's poles.
+    pub fn with_azimuth_near(&self, reference: f64) -> Segment<C> {
+        let Some(index) = self.chart().azimuth_index() else {
+            return self.clone();
+        };
+        let mut segment = self.clone();
+        let phi_start = azimuth_near(self.start.x[index], reference);
+        let phi_end = azimuth_near(self.end.x[index], phi_start);
+        for (step, velocity, phi) in [
+            (&mut segment.start, &mut segment.velocity_start, phi_start),
+            (&mut segment.end, &mut segment.velocity_end, phi_end),
+        ] {
+            step.x.vector[index] = phi;
+            step.p.at = step.x;
+            velocity.at = step.x;
+        }
+        segment
+    }
+
+    /// Coefficients c0..c3 of the Hermite curve q(s) = c0 + c1 s + c2 s^2 + c3 s^3, s in [0, 1],
+    /// in the coordinates of the segment's chart.
+    pub fn hermite_coefficients(&self) -> [Vector4<f64>; 4] {
+        let h = self.end.t - self.start.t;
+        let (q0, q1) = (self.start.x.vector, self.end.x.vector);
+        let (m0, m1) = (h * self.velocity_start.vector, h * self.velocity_end.vector);
+        [
+            q0,
+            m0,
+            3.0 * (q1 - q0) - 2.0 * m0 - m1,
+            2.0 * (q0 - q1) + m0 + m1,
+        ]
+    }
 }
 
 pub struct ColorComputationData<'a, C: Chart + CartesianConvertible> {
@@ -28,10 +116,9 @@ pub struct ColorComputationData<'a, C: Chart + CartesianConvertible> {
 pub trait Hittable<C: GeometryChart>: Sync {
     fn intersects(
         &self,
-        y_start: &Step<C>,
-        y_end: &Step<C>,
+        segment: &Segment<C>,
         geometry: &dyn Geometry<Chart = C>,
-    ) -> Option<Intersection<CartesianChart>>; // TODO: Should be the natural chart in the future
+    ) -> Option<Intersection<C>>;
     /// Integrated light and background transmittance. Surface implementations
     /// convert straight texture colors here; volumes return their marched light.
     fn color_at_uv(

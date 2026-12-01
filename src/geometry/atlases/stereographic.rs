@@ -1,7 +1,7 @@
 //! North/south stereographic atlas, inversion transitions, and chart selection.
 
 use super::Atlas;
-use crate::geometry::coordinates::chart::Chart;
+use crate::geometry::coordinates::chart::{Chart, RadiusRange};
 use crate::geometry::coordinates::stereographic::{compute_u_squared, jacobian};
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::point::Point;
@@ -22,6 +22,15 @@ impl Chart for StereographicChart {
         match self {
             WithNorthPole => 1.0,
             WithSouthPole => -1.0,
+        }
+    }
+
+    /// The view is the north chart; the south chart is its inversion, u -> u / |u|².
+    fn view_radius_bounds(&self, min: &Vector3<f64>, max: &Vector3<f64>) -> RadiusRange {
+        let range = RadiusRange::of_box(min, max);
+        match self {
+            WithNorthPole => range,
+            WithSouthPole => range.inverted(),
         }
     }
 }

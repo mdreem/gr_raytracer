@@ -14,7 +14,8 @@ use crate::rendering::light::temperature::TemperatureComputer;
 use nalgebra::{Const, Matrix4};
 use std::io::Write;
 
-pub trait GeodesicSolver: OdeFunction<Const<8>> {
+/// Immutable per-ray solver; dense segments share it to decode interpolated states.
+pub trait GeodesicSolver: OdeFunction<Const<8>> + Send + Sync {
     type Chart: Chart;
     fn chart(&self) -> Self::Chart;
     fn geodesic(&self, t: f64, y: &EquationOfMotionState) -> EquationOfMotionState;
@@ -159,6 +160,11 @@ pub trait Geometry: HasChart + InnerProduct + SupportQuantities + Signature + Sy
         _position: &Point<Self::Chart>,
         _momentum: &FourVector<Self::Chart>,
     ) -> Option<bool> {
+        None
+    }
+    /// Radius of a singular disc r = 0 in the plane z = 0 of the Cartesian view that no horizon
+    /// hides (over-extremal Kerr); `None` where there is none.
+    fn singular_disc_radius(&self) -> Option<f64> {
         None
     }
     /// Return the invariants along a geodesic, e.g. E and L_z.

@@ -415,6 +415,11 @@ impl Geometry for Kerr {
         self.kerr_schild_chart()
     }
 
+    fn singular_disc_radius(&self) -> Option<f64> {
+        // Massless Kerr is Minkowski space: r = 0 is no singularity there.
+        (self.a.abs() > self.radius / 2.0 && self.radius > 0.0).then_some(self.a.abs())
+    }
+
     fn inside_horizon(&self, position: &Point<KerrChart>) -> bool {
         let (x, y, z) = (position[1], position[2], position[3]);
         if self.a.abs() > self.radius / 2.0 {
@@ -577,8 +582,8 @@ mod tests {
     use crate::geometry::atlases::kerr::KerrChart;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::geometry::{Geometry, InnerProduct, SupportQuantities};
-    use crate::geometry::spacetimes::kerr::Kerr;
     use crate::geometry::point::Point;
+    use crate::geometry::spacetimes::kerr::Kerr;
     use crate::rendering::camera::Camera;
     use crate::rendering::camera::debug::save_rays_to_file;
     use crate::rendering::scene;

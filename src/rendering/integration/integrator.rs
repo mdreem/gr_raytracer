@@ -2,18 +2,20 @@ use crate::geometry::atlases::Atlas;
 use crate::geometry::coordinates::chart::GeometryChart;
 use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
-use crate::geometry::geometry::Geometry;
+use crate::geometry::geometry::{GeodesicSolver, Geometry};
 use crate::geometry::point::Point;
 use crate::rendering::error::RaytracerError;
+use crate::rendering::integration::dense_output::DenseRaySegment;
 use crate::rendering::integration::integrator::StopReason::{
     CelestialSphereReached, CoordinateIsNan, HorizonReached,
 };
-use crate::rendering::integration::runge_kutta::rkf45;
+use crate::rendering::integration::runge_kutta::{rkf45, rkf45_with_dense_output};
 use crate::rendering::integration::state::{EquationOfMotionState, get_position};
 use crate::rendering::ray::{IntegratedRay, Ray};
 use log::debug;
+use std::sync::Arc;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Step<C: CartesianConvertible> {
     pub x: Point<C>,
     pub p: FourVector<C>,
@@ -120,8 +122,26 @@ impl<G: Geometry> Integrator<'_, G> {
         &self,
         ray: &Ray<G::Chart>,
     ) -> Result<(IntegratedRay<G::Chart>, Option<StopReason>), RaytracerError> {
+        self.integrate_impl(ray, false)
+    }
+
+    /// Integrate while retaining a cubic Hermite curve for every accepted step.
+    #[allow(dead_code)] // Opt-in API for curved-surface intersection consumers.
+    pub fn integrate_with_dense_output(
+        &self,
+        ray: &Ray<G::Chart>,
+    ) -> Result<(IntegratedRay<G::Chart>, Option<StopReason>), RaytracerError> {
+        self.integrate_impl(ray, true)
+    }
+
+    fn integrate_impl(
+        &self,
+        ray: &Ray<G::Chart>,
+        capture_dense: bool,
+    ) -> Result<(IntegratedRay<G::Chart>, Option<StopReason>), RaytracerError> {
         let mut t = 0.0;
-        let mut geodesic_solver = self.geometry.get_geodesic_solver(&ray.momentum);
+        let mut geodesic_solver: Arc<dyn GeodesicSolver<Chart = G::Chart>> =
+            Arc::from(self.geometry.get_geodesic_solver(&ray.momentum));
         // Assume ray has been created in the "best" chart.
         let mut y = geodesic_solver.create_initial_state(&ray.momentum);
 
@@ -146,24 +166,42 @@ impl<G: Geometry> Integrator<'_, G> {
         #[cfg(debug_assertions)]
         let mut max_constant_drifts = vec![0.0f64; initial_constants.as_slice().len()];
 
+        let mut dense_segments = Vec::new();
         let mut h = self.integration_configuration.step_size;
         let mut previous_chart = initial_chart;
         for i in 1..self.integration_configuration.max_steps {
             let last_y = y;
-            let (y_new, h_taken, h_next) = rkf45(
-                &y,
-                t,
-                h,
-                self.integration_configuration.epsilon,
-                &*geodesic_solver,
-            )?;
+            let (y_new, h_taken, h_next) = if capture_dense {
+                let (output, h_next) = rkf45_with_dense_output(
+                    &y,
+                    t,
+                    h,
+                    self.integration_configuration.epsilon,
+                    &*geodesic_solver,
+                )?;
+                let y_new = *output.end_state();
+                let h_taken = output.step_size();
+                dense_segments.push(DenseRaySegment::new(
+                    output,
+                    Arc::clone(&geodesic_solver),
+                    i - 1,
+                ));
+                (y_new, h_taken, h_next)
+            } else {
+                rkf45(
+                    &y,
+                    t,
+                    h,
+                    self.integration_configuration.epsilon,
+                    &*geodesic_solver,
+                )?
+            };
             y = y_new;
-            // Advance the affine parameter by the step actually taken, and carry
+            // Advance the solver parameter by the step actually taken, and carry
             // the controller's suggestion into the next iteration.
             t += h_taken;
             h = h_next;
 
-            // TODO: Chart conversion.
             let x_previous_chart = Point::new(y[0], y[1], y[2], y[3], previous_chart);
             let p_previous_chart = geodesic_solver.momentum_from_state(&y);
             let new_chart = self.geometry.integration_chart(&x_previous_chart);
@@ -173,7 +211,7 @@ impl<G: Geometry> Integrator<'_, G> {
                 let p_new_chart =
                     previous_chart.transition_four_vector(&p_previous_chart, new_chart);
 
-                geodesic_solver = self.geometry.get_geodesic_solver(&p_new_chart);
+                geodesic_solver = Arc::from(self.geometry.get_geodesic_solver(&p_new_chart));
                 y = geodesic_solver.create_initial_state(&p_new_chart);
 
                 (x_new_chart, p_new_chart)
@@ -225,7 +263,10 @@ impl<G: Geometry> Integrator<'_, G> {
                         #[cfg(debug_assertions)]
                         &max_constant_drifts,
                     );
-                    return Ok((IntegratedRay::new(result), Some(r)));
+                    return Ok((
+                        IntegratedRay::with_dense_output(result, dense_segments),
+                        Some(r),
+                    ));
                 }
             }
         }
@@ -239,7 +280,10 @@ impl<G: Geometry> Integrator<'_, G> {
             &max_constant_drifts,
         );
 
-        Ok((IntegratedRay::new(result), None))
+        Ok((
+            IntegratedRay::with_dense_output(result, dense_segments),
+            None,
+        ))
     }
 
     fn report_drifts(
@@ -397,5 +441,132 @@ mod tests {
             ),
             Some(StopReason::CoordinateIsNan)
         );
+    }
+
+    #[test]
+    fn dense_output_preserves_flat_ray_steps_and_samples_the_segment() {
+        use crate::geometry::spacetimes::euclidean::EuclideanSpace;
+        let geometry = EuclideanSpace::new();
+        let position = Point::new_cartesian(0.0, 2.0, -1.0, 0.5);
+        let momentum = FourVector::new(-1.0, 0.6, 0.8, 0.0, position);
+        let ray = Ray::new(0, 0, position, momentum);
+        let integrator = Integrator::new(
+            &geometry,
+            IntegrationConfiguration::new(8, 100.0, 0.2, 1e-10),
+        );
+        let (ordinary, ordinary_stop) = integrator.integrate(&ray).unwrap();
+        let (dense, dense_stop) = integrator.integrate_with_dense_output(&ray).unwrap();
+        assert!(ordinary.dense_segments().is_empty());
+        assert_eq!(ordinary_stop, dense_stop);
+        assert_eq!(ordinary.len(), dense.len());
+        assert_eq!(dense.dense_segments().len(), dense.len() - 1);
+        for (a, b) in ordinary.steps.iter().zip(&dense.steps) {
+            assert_eq!(a.x, b.x);
+            assert_eq!(a.p, b.p);
+            assert_eq!(a.t, b.t);
+            assert_eq!(a.step, b.step);
+        }
+        for (i, segment) in dense.dense_segments().iter().enumerate() {
+            for fraction in [0.0, 0.3, 0.5, 1.0] {
+                let sample = segment.sample(fraction).unwrap();
+                let expected = position.vector + sample.t * momentum.vector;
+                assert!((sample.x.vector - expected).norm() < 1e-12);
+                assert!((sample.p.vector - momentum.vector).norm() < 1e-12);
+                assert_eq!(sample.p.at, sample.x);
+                assert_eq!(sample.step, i);
+            }
+        }
+    }
+
+    #[test]
+    fn dense_output_survives_atlas_switches_and_matches_a_great_circle() {
+        use crate::geometry::atlases::stereographic::StereographicChart;
+        use crate::geometry::spacetimes::hypersphere::HyperSphere;
+        use nalgebra::Vector4;
+        let geometry = HyperSphere { radius: 2.0 };
+        let north = StereographicChart::WithNorthPole;
+        let south = StereographicChart::WithSouthPole;
+        let u: f64 = 1.99;
+        let position = Point::new(0.0, u, 0.0, 0.0, north);
+        let momentum = FourVector::new(-1.0, (1.0 + u * u) / 4.0, 0.0, 0.0, position);
+        let ray = Ray::new(0, 0, position, momentum);
+        let integrator = Integrator::new(
+            &geometry,
+            IntegrationConfiguration::new(64, 100.0, 0.05, 1e-10),
+        );
+        let (dense, _) = integrator.integrate_with_dense_output(&ray).unwrap();
+        let initial = Vector4::new(
+            (1.0 - u * u) / (1.0 + u * u),
+            2.0 * u / (1.0 + u * u),
+            0.0,
+            0.0,
+        );
+        let tangent = Vector4::new(-initial[1], initial[0], 0.0, 0.0);
+        let mut switches = 0;
+        for (i, segment) in dense.dense_segments().iter().enumerate() {
+            let a = &dense.steps[i];
+            let b = &dense.steps[i + 1];
+            if a.x.chart != b.x.chart {
+                switches += 1;
+            }
+            let end = segment.sample_in_chart(1.0, b.x.chart).unwrap();
+            assert!((end.x.vector - b.x.vector).norm() < 1e-12);
+            assert!((end.p.vector - b.p.vector).norm() < 1e-12);
+            let sample = segment.sample_in_chart(0.37, north).unwrap();
+            let x = sample.x[1];
+            let embedding = Vector4::new(
+                (1.0 - x * x) / (1.0 + x * x),
+                2.0 * x / (1.0 + x * x),
+                0.0,
+                0.0,
+            );
+            let expected = initial * (sample.t / geometry.radius).cos()
+                + tangent * (sample.t / geometry.radius).sin();
+            assert!((embedding - expected).norm() < 2e-7);
+            let there = segment.sample_in_chart(0.37, south).unwrap();
+            let back = there.in_chart(north);
+            assert!((back.x.vector - sample.x.vector).norm() < 1e-12);
+            assert!((back.p.vector - sample.p.vector).norm() < 1e-12);
+        }
+        assert!(
+            switches > 0,
+            "the test must exercise an actual chart switch"
+        );
+    }
+
+    #[test]
+    fn dense_output_decodes_mino_time_state_into_affine_momentum() {
+        use crate::geometry::spacetimes::kerr_bl::KerrBL;
+        let geometry = KerrBL::new(2.0, 0.0, 1e-5);
+        let position =
+            Point::new_boyer_lindquist(0.0, 2.0, 0.0, 10.0, std::f64::consts::FRAC_PI_2, 0.0);
+        // Outgoing radial null ray with conserved E = 1 in the a = 0 limit.
+        // dr/d(Mino) = r^2, hence r(t) = 10 / (1 - 10 t), while p^r = 1.
+        let momentum = FourVector::new(1.25, 1.0, 0.0, 0.0, position);
+        let ray = Ray::new(0, 0, position, momentum);
+        let integrator = Integrator::new(
+            &geometry,
+            IntegrationConfiguration::new(8, 100.0, 0.001, 1e-10),
+        );
+        let (dense, _) = integrator.integrate_with_dense_output(&ray).unwrap();
+        assert!(!dense.dense_segments().is_empty());
+        for segment in dense.dense_segments() {
+            for fraction in [0.0, 0.37, 1.0] {
+                let sample = segment.sample(fraction).unwrap();
+                let expected_r = 10.0 / (1.0 - 10.0 * sample.t);
+                assert!((sample.x[1] - expected_r).abs() < 1e-7);
+                assert!((sample.p[1] - 1.0).abs() < 1e-7);
+                assert!((sample.p[0] - 1.0 / (1.0 - 2.0 / sample.x[1])).abs() < 1e-12);
+                assert_eq!(sample.p.at, sample.x);
+            }
+            for fraction in [0.0, 1.0] {
+                let sample = segment.sample(fraction).unwrap();
+                let derivative = segment.output().derivative(fraction).unwrap();
+                let scale = geometry.step_parameter_scale(&sample.x);
+                for mu in 0..4 {
+                    assert!((derivative[mu] - scale * sample.p[mu]).abs() < 1e-10);
+                }
+            }
+        }
     }
 }

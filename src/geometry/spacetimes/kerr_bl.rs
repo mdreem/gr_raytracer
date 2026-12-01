@@ -6,11 +6,11 @@
 
 use nalgebra::{Const, Matrix4};
 
-use crate::geometry::circular_orbit::{self, OrbitKillingDecomposition};
-use crate::geometry::coordinates::conversion::CartesianConvertible;
-use crate::geometry::coordinates::boyer_lindquist::BoyerLindquistData;
 use crate::geometry::atlases::kerr::KerrChart;
+use crate::geometry::circular_orbit::{self, OrbitKillingDecomposition};
+use crate::geometry::coordinates::boyer_lindquist::BoyerLindquistData;
 use crate::geometry::coordinates::cartesian::CartesianChart;
+use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::geometry::{
     ConstantsOfMotion, GeodesicSolver, Geometry, HasChart, InnerProduct, Signature,
@@ -433,6 +433,11 @@ impl Geometry for KerrBL {
         self.boyer_lindquist_chart()
     }
 
+    fn singular_disc_radius(&self) -> Option<f64> {
+        // Massless Kerr is Minkowski space: r = 0 is no singularity there.
+        (self.a.abs() > self.radius / 2.0 && self.radius > 0.0).then_some(self.a.abs())
+    }
+
     fn inside_horizon(&self, position: &Point<KerrChart>) -> bool {
         // r_plus = M + sqrt(M^2 - a^2) where M = radius/2 (since radius = r_s = 2M)
         let m = self.radius / 2.0;
@@ -546,9 +551,9 @@ impl Geometry for KerrBL {
 
 #[cfg(test)]
 mod tests {
-    use crate::rendering::ray::Ray;
     use super::*;
     use crate::geometry::coordinates::conversion::CartesianConvertible;
+    use crate::rendering::ray::Ray;
     use approx::assert_abs_diff_eq;
 
     /// Converts a Kerr-Schild ray into Boyer-Lindquist the way `KerrBLSolver` used to for
