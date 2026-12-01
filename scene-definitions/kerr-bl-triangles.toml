@@ -1,0 +1,47 @@
+# A checkered panel across the spin axis of a Boyer-Lindquist Kerr hole, above
+# the hole. Boyer-Lindquist degenerates on the axis, and unlike the spherical
+# atlas it has no rotated chart to switch to: a triangle flat in it would curl
+# around the axis, and scene setup would warn about a vertex near the pole.
+# Naming Kerr-Schild as the home chart makes the panel exactly flat in the
+# Cartesian view; rays still integrate in Boyer-Lindquist and change chart
+# only to test for hits.
+celestial_temperature = 0.0
+
+[celestial_texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/celestial.png"
+
+[geometry_type.KerrBL]
+radius = 1.0
+a = 0.5
+horizon_epsilon = 1e-4
+
+[[objects]]
+
+[objects.Triangle]
+vertices = [[0.2, -1.5, 3.0], [0.2, 1.5, 3.0], [0.2, 1.5, 6.0]]
+uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
+home_chart = "KerrSchild"
+temperature = 0.0
+
+[objects.Triangle.texture.Checker]
+beaming_exponent = 0.0
+width = 6.0
+height = 6.0
+color1 = [230, 230, 230]
+color2 = [40, 90, 200]
+
+[[objects]]
+
+[objects.Triangle]
+vertices = [[0.2, -1.5, 3.0], [0.2, 1.5, 6.0], [0.2, -1.5, 6.0]]
+uvs = [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+home_chart = "KerrSchild"
+temperature = 0.0
+
+[objects.Triangle.texture.Checker]
+beaming_exponent = 0.0
+width = 6.0
+height = 6.0
+color1 = [230, 230, 230]
+color2 = [40, 90, 200]

@@ -306,7 +306,8 @@ impl TriangleValidation {
         );
         report(
             &self.pole,
-            "have a vertex near a pole of their home chart; pick a rotated home chart",
+            "have a vertex near a pole of their home chart; pick a home chart without a pole there \
+             (a rotated spherical chart, or KerrSchild for Kerr)",
             "|sin theta|",
             String::new(),
         );

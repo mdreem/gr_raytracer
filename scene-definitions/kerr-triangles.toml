@@ -48,7 +48,6 @@ color2 = [40, 90, 200]
 
 [objects.Triangle]
 vertices = [[-3.0, 1.2, 0.5], [-2.6, 1.9, 1.0], [-3.3, 1.6, 1.4]]
-home_chart = "KerrSchild"
 temperature = 6000.0
 
 [objects.Triangle.texture.BlackBody]

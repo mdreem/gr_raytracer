@@ -45,7 +45,9 @@ Note: `VolumetricDisc` is primarily a visual effect for accretion-disk appearanc
 model.
 
 A `Triangle` is flat in its home chart (`home_chart`, by default the integrator's chart at its centroid),
-with vertices given in the Cartesian view; see `scene-definitions/kerr-triangles.toml`. Scene setup checks
+with vertices given in the Cartesian view; see `scene-definitions/kerr-triangles.toml`. Name a home chart
+where the default one degenerates: Boyer-Lindquist has no rotated chart, so a triangle near the spin axis
+of `KerrBL` needs `home_chart = "KerrSchild"` (see `scene-definitions/kerr-bl-triangles.toml`). Scene setup checks
 every triangle once and warns, without failing, about triangles that bend away from the Cartesian flat
 triangle by more than `flatness_tolerance` (default `1e-4`, relative to their distance from the origin;
 seams between triangles in different home charts open by up to the sum of two such deviations), have a
