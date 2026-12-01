@@ -157,6 +157,14 @@ impl<C: Chart> Stepper<C> for Plain {
     }
 }
 
+/// A ray, the Hermite curves of its steps and why it stopped.
+#[cfg(test)]
+type DenseIntegration<C> = (
+    IntegratedRay<C>,
+    Vec<DenseRaySegment<C>>,
+    Option<StopReason>,
+);
+
 /// Keeps a cubic Hermite curve for every accepted step, with a solver to decode its states:
 /// built from the same momentum as the integrator's, so the same solver.
 #[cfg(test)]
@@ -184,7 +192,8 @@ impl<G: Geometry> Stepper<G::Chart> for DenseOutput<'_, G> {
         let (output, h_next) = rkf45_with_dense_output(y, t, h, epsilon, solver)?;
         let (y_new, h_taken) = (*output.end_state(), output.step_size());
         let decoder = Rc::clone(self.solver.as_ref().expect("solver_created comes first"));
-        self.segments.push(DenseRaySegment::new(output, decoder, step));
+        self.segments
+            .push(DenseRaySegment::new(output, decoder, step));
         Ok((y_new, h_taken, h_next))
     }
 }
@@ -204,14 +213,7 @@ impl<G: Geometry> Integrator<'_, G> {
     pub fn integrate_with_dense_output(
         &self,
         ray: &Ray<G::Chart>,
-    ) -> Result<
-        (
-            IntegratedRay<G::Chart>,
-            Vec<DenseRaySegment<G::Chart>>,
-            Option<StopReason>,
-        ),
-        RaytracerError,
-    > {
+    ) -> Result<DenseIntegration<G::Chart>, RaytracerError> {
         let mut dense = DenseOutput {
             geometry: self.geometry,
             solver: None,
@@ -334,10 +336,7 @@ impl<G: Geometry> Integrator<'_, G> {
                         #[cfg(debug_assertions)]
                         &max_constant_drifts,
                     );
-                    return Ok((
-                        IntegratedRay::new(result),
-                        Some(r),
-                    ));
+                    return Ok((IntegratedRay::new(result), Some(r)));
                 }
             }
         }
@@ -351,10 +350,7 @@ impl<G: Geometry> Integrator<'_, G> {
             &max_constant_drifts,
         );
 
-        Ok((
-            IntegratedRay::new(result),
-            None,
-        ))
+        Ok((IntegratedRay::new(result), None))
     }
 
     fn report_drifts(

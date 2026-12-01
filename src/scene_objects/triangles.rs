@@ -1462,8 +1462,8 @@ mod tests {
         use crate::geometry::spacetimes::kerr::Kerr;
         use crate::geometry::spacetimes::kerr_bl::KerrBL;
         use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
-        use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
         use crate::rendering::integration::dense_output::DenseRaySegment;
+        use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
         use crate::rendering::ray::{IntegratedRay, Ray};
 
         fn rotated(rotation: f64) -> SphericalChart {

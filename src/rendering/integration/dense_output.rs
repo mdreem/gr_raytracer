@@ -8,6 +8,7 @@
 use crate::geometry::coordinates::chart::GeometryChart;
 use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::geometry::GeodesicSolver;
+use crate::rendering::integration::hermite::hermite_coefficients;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::integration::state::get_position;
 use nalgebra::allocator::Allocator;
@@ -78,14 +79,19 @@ where
         if fraction == 1.0 {
             return Some(self.end.clone());
         }
+        let [c0, c1, c2, c3] = self.coefficients();
         let s = fraction;
-        let s2 = s * s;
-        let s3 = s2 * s;
-        Some(
-            &self.start
-                + (&self.end - &self.start) * (-2.0 * s3 + 3.0 * s2)
-                + &self.derivative_start * (self.step_size * (s3 - 2.0 * s2 + s))
-                + &self.derivative_end * (self.step_size * (s3 - s2)),
+        Some(c0 + (c1 + (c2 + c3 * s) * s) * s)
+    }
+
+    /// Coefficients of the cubic in the fraction (see `hermite_coefficients`): the endpoint
+    /// derivatives scaled by the step to derivatives by the fraction.
+    fn coefficients(&self) -> [OVector<f64, D>; 4] {
+        hermite_coefficients(
+            self.start.clone(),
+            self.end.clone(),
+            &self.derivative_start * self.step_size,
+            &self.derivative_end * self.step_size,
         )
     }
 

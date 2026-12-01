@@ -5,6 +5,7 @@ use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
 use crate::geometry::spherical_coordinates_helper::azimuth_near;
 use crate::rendering::error::RaytracerError;
+use crate::rendering::integration::hermite::hermite_coefficients;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
 use crate::rendering::light::redshift::RayFrequencyData;
@@ -94,12 +95,7 @@ impl<C: GeometryChart> Segment<C> {
         let h = self.end.t - self.start.t;
         let (q0, q1) = (self.start.x.vector, self.end.x.vector);
         let (m0, m1) = (h * self.velocity_start.vector, h * self.velocity_end.vector);
-        [
-            q0,
-            m0,
-            3.0 * (q1 - q0) - 2.0 * m0 - m1,
-            2.0 * (q0 - q1) + m0 + m1,
-        ]
+        hermite_coefficients(q0, q1, m0, m1)
     }
 }
 
