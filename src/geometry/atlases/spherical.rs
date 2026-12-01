@@ -1,7 +1,7 @@
 //! Rotated spherical charts, their transitions, and pole avoidance.
 
 use super::Atlas;
-use crate::geometry::coordinates::chart::Chart;
+use crate::geometry::coordinates::chart::{Chart, RadiusRange};
 use crate::geometry::coordinates::spherical::{RotatedSpherical, rotate, spherical_to_frame};
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::point::Point;
@@ -23,14 +23,14 @@ impl Chart for SphericalChart {
     }
 
     /// The view's radius is r, whatever the rotation.
-    fn view_radius_bounds(&self, min: &Vector3<f64>, max: &Vector3<f64>) -> (f64, f64) {
+    fn view_radius_bounds(&self, min: &Vector3<f64>, max: &Vector3<f64>) -> RadiusRange {
         radial_bounds(min[0], max[0], 0.0)
     }
 }
 
 /// View radius bounds for a radial coordinate r in [`r_min`, `r_max`] whose view radius lies
 /// between |r| and sqrt(r² + extra²).
-pub(crate) fn radial_bounds(r_min: f64, r_max: f64, extra: f64) -> (f64, f64) {
+pub(crate) fn radial_bounds(r_min: f64, r_max: f64, extra: f64) -> RadiusRange {
     let near = if r_min > 0.0 {
         r_min
     } else if r_max < 0.0 {
@@ -39,7 +39,7 @@ pub(crate) fn radial_bounds(r_min: f64, r_max: f64, extra: f64) -> (f64, f64) {
         0.0
     };
     let far = r_min.abs().max(r_max.abs());
-    (near, far.hypot(extra))
+    RadiusRange::new(near, far.hypot(extra))
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]

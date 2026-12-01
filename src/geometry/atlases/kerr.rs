@@ -2,7 +2,7 @@
 
 use super::Atlas;
 use crate::geometry::coordinates::boyer_lindquist::BoyerLindquistData;
-use crate::geometry::coordinates::chart::Chart;
+use crate::geometry::coordinates::chart::{Chart, RadiusRange};
 use crate::geometry::coordinates::kerr_schild::KerrSchildData;
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::point::Point;
@@ -44,14 +44,12 @@ impl Chart for KerrChart {
     }
 
     /// The view is Kerr-Schild's x, y, z, where x² + y² + z² = r² + a² sin²θ.
-    fn view_radius_bounds(&self, min: &Vector3<f64>, max: &Vector3<f64>) -> (f64, f64) {
+    fn view_radius_bounds(&self, min: &Vector3<f64>, max: &Vector3<f64>) -> RadiusRange {
         match self {
             KerrChart::BoyerLindquist(BoyerLindquistData { a, .. }) => {
                 super::spherical::radial_bounds(min[0], max[0], *a)
             }
-            KerrChart::KerrSchild(_) => {
-                crate::geometry::coordinates::chart::box_radius_bounds(min, max)
-            }
+            KerrChart::KerrSchild(_) => RadiusRange::of_box(min, max),
         }
     }
 

@@ -1,4 +1,4 @@
-use crate::geometry::coordinates::chart::GeometryChart;
+use crate::geometry::coordinates::chart::{GeometryChart, RadiusRange};
 use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
 use crate::geometry::spherical_coordinates_helper::azimuth_near;
@@ -479,13 +479,13 @@ pub struct TriangleMesh<C: GeometryChart> {
     /// Bounds on the triangles' distance from the origin of the Cartesian view, with slack: a
     /// segment whose curve stays outside them misses the mesh, found without transitioning it
     /// into the home chart.
-    view_radius: (f64, f64),
+    view_radius: RadiusRange,
 }
 
 /// Bounds on the distance from the origin of the Cartesian view of the triangles' points:
 /// barycentric samples of each triangle in its home chart, widened by the samples' spacing and
 /// by `VIEW_RADIUS_SLACK`.
-fn view_radius_of<C: GeometryChart>(triangles: &[Triangle<C>]) -> (f64, f64) {
+fn view_radius_of<C: GeometryChart>(triangles: &[Triangle<C>]) -> RadiusRange {
     let n = VIEW_RADIUS_SAMPLES;
     let (mut near, mut far) = (f64::INFINITY, 0.0_f64);
     for triangle in triangles {
@@ -509,10 +509,7 @@ fn view_radius_of<C: GeometryChart>(triangles: &[Triangle<C>]) -> (f64, f64) {
             }
         }
     }
-    (
-        (near * (1.0 - VIEW_RADIUS_SLACK)).max(0.0),
-        far * (1.0 + VIEW_RADIUS_SLACK),
-    )
+    RadiusRange::new(near.max(0.0), far).widened(VIEW_RADIUS_SLACK)
 }
 
 impl<C: GeometryChart> TriangleMesh<C> {
@@ -545,13 +542,13 @@ impl<C: GeometryChart> TriangleMesh<C> {
     /// ray, far from the mesh, are rejected here without a chart transition.
     pub(crate) fn misses_view_radius(&self, segment: &Segment<C>) -> bool {
         let hull = bezier_hull(&segment.hermite_coefficients());
-        let (near, far) = segment
+        segment
             .start
             .x
             .chart
-            .view_radius_bounds(&hull.min, &hull.max);
-        let (mesh_near, mesh_far) = self.view_radius;
-        far * (1.0 + VIEW_RADIUS_SLACK) < mesh_near || near * (1.0 - VIEW_RADIUS_SLACK) > mesh_far
+            .view_radius_bounds(&hull.min, &hull.max)
+            .widened(VIEW_RADIUS_SLACK)
+            .is_disjoint_from(&self.view_radius)
     }
 
     /// The nearest hit of `curve` and the index of the triangle hit. Only triangles whose

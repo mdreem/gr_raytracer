@@ -1,6 +1,6 @@
 //! Cartesian coordinate chart.
 
-use super::chart::{Chart, box_radius_bounds};
+use super::chart::{Chart, RadiusRange};
 use nalgebra::Vector3;
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -13,7 +13,7 @@ impl Chart for CartesianChart {
         -1.0
     }
 
-    fn view_radius_bounds(&self, min: &Vector3<f64>, max: &Vector3<f64>) -> (f64, f64) {
-        box_radius_bounds(min, max)
+    fn view_radius_bounds(&self, min: &Vector3<f64>, max: &Vector3<f64>) -> RadiusRange {
+        RadiusRange::of_box(min, max)
     }
 }
