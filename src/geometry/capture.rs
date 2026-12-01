@@ -161,12 +161,14 @@ fn kerr_invariants(
     momentum: &FourVector<KerrChart>,
 ) -> Option<(f64, f64, f64, bool)> {
     let at = &momentum.at;
-    // (r, θ, E, L_z, p_θ, a quantity with the sign of dr/dσ)
-    let (r, theta, e, l_z, p_theta, dr) = match at.chart {
+    // (r, cos θ, E, L_z, p_θ, L_z / sin θ, a quantity with the sign of dr/dσ)
+    let (r, cos_t, e, l_z, p_theta, l_z_over_sin, dr) = match at.chart {
         KerrChart::BoyerLindquist(_) => {
             let (r, theta) = (at[1], at[2]);
             let p = metric_bl(r_s, a, r, theta) * momentum.vector;
-            (r, theta, -p[0], p[3], p[2], momentum[1])
+            // The BL chart is singular on the axis; the floor keeps this finite.
+            let l_z_over_sin = p[3] / theta.sin().abs().max(1e-14);
+            (r, theta.cos(), -p[0], p[3], p[2], l_z_over_sin, momentum[1])
         }
         KerrChart::KerrSchild(_) => {
             let (x, y, z) = (at[1], at[2], at[3]);
@@ -174,7 +176,11 @@ fn kerr_invariants(
             if r <= 0.0 {
                 return None;
             }
-            let theta = (z / r).clamp(-1.0, 1.0).acos();
+            // x² + y² = (r² + a²) sin²θ: θ from both components, accurate
+            // near the axis, where acos(z / r) rounds to 0.
+            let cos_t = (z / r).clamp(-1.0, 1.0);
+            let sin_t = ((x * x + y * y) / (r * r + a * a)).sqrt();
+            let theta = sin_t.atan2(cos_t);
             let p = metric_ks(r_s, a, x, y, z) * momentum.vector;
             // p_θ is the covariant momentum contracted with ∂x^μ_KS/∂θ_BL,
             // which stays regular on the axis (unlike the inverse Jacobian).
@@ -186,8 +192,21 @@ fn kerr_invariants(
             // omitted factor 1 / (r √((ρ² − a²)² + 4a²z²)) is positive.
             let dr = r * r * (x * momentum[1] + y * momentum[2] + z * momentum[3])
                 + a * a * z * momentum[3];
-            // L_z = p_φ with ∂_φ = x ∂_y − y ∂_x.
-            (r, theta, -p[0], -y * p[1] + x * p[2], p.dot(&d_theta), dr)
+            // L_z = p_φ with ∂_φ = x ∂_y − y ∂_x. On the axis L_z vanishes
+            // but L_z / sin θ does not: it is the momentum along ∂_φ / sin θ
+            // = −(r sin φ + a cos φ) ∂_x + (r cos φ − a sin φ) ∂_y, which is
+            // regular there, at the same φ as p_θ's.
+            let (sin_p, cos_p) = phi_ks.sin_cos();
+            let l_z_over_sin = -(r * sin_p + a * cos_p) * p[1] + (r * cos_p - a * sin_p) * p[2];
+            (
+                r,
+                cos_t,
+                -p[0],
+                -y * p[1] + x * p[2],
+                p.dot(&d_theta),
+                l_z_over_sin,
+                dr,
+            )
         }
     };
     // Also rejects a NaN E.
@@ -196,10 +215,8 @@ fn kerr_invariants(
     {
         return None;
     }
-    let (cos_t, sin2) = (theta.cos(), theta.sin().powi(2));
-    // Carter constant (photon form); the floor keeps L_z²/sin²θ finite on the
-    // axis, where L_z vanishes anyway.
-    let q = p_theta * p_theta + cos_t * cos_t * (l_z * l_z / sin2.max(1e-28) - a * a * e * e);
+    // Carter constant (photon form), Q = p_θ² + cos²θ (L_z² / sin²θ − a² E²).
+    let q = p_theta * p_theta + cos_t * cos_t * (l_z_over_sin * l_z_over_sin - a * a * e * e);
     Some((l_z / e, q / (e * e), r, dr > 0.0))
 }
 
@@ -347,6 +364,8 @@ mod tests {
             (17.0, 1.48, 0.3, [-1.0, 0.9, 0.004, -0.01]),
             (6.0, 2.2, -1.0, [-1.2, -0.7, 0.05, 0.02]),
             (40.0, 0.4, 2.0, [1.0, -0.95, 0.002, 0.003]),
+            // Near the axis, where L_z / sin θ must not be lost.
+            (20.0, 1e-4, 0.7, [-1.0, -0.9, 0.01, 30.0]),
         ] {
             let x = Point::new(0.0, r, theta, phi, bl);
             let g = metric_bl(r_s, a, r, theta);
@@ -370,5 +389,38 @@ mod tests {
             assert!(theta_potential >= -1e-9, "{theta_potential}");
             assert!(radial_potential(r, r_s, a, l1, e1) >= 0.0);
         }
+    }
+
+    #[test]
+    fn carter_constant_is_continuous_onto_the_spin_axis() {
+        // A fixed Kerr-Schild momentum with a sideways component, started on
+        // the axis and ever closer to it: η must not jump. L_z vanishes on
+        // the axis but L_z / sin θ does not, and acos(z / r) rounds θ to 0
+        // within about 1e-8 of it.
+        let (r_s, a) = (1.0, 0.499);
+        let ks = KerrChart::KerrSchild(KerrSchildData { a, r_s });
+        let eta_at = |offset: f64| {
+            let (x, y, z) = (offset * 0.6, offset * 0.8, 20.0);
+            let g = metric_ks(r_s, a, x, y, z);
+            // Complete p^t so the vector is null: g_tt t² + 2 g_ti v^i t + g_ij v^i v^j = 0.
+            let v = nalgebra::Vector4::new(0.0, 0.3, -0.2, -0.9);
+            let b = (0..4).map(|i| g[(0, i)] * v[i]).sum::<f64>();
+            let c = v.dot(&(g * v));
+            let t = (-b - (b * b - g[(0, 0)] * c).sqrt()) / g[(0, 0)];
+            let momentum = FourVector::new(t, v[1], v[2], v[3], Point::new(0.0, x, y, z, ks));
+            kerr_invariants(r_s, a, &momentum).unwrap().1
+        };
+        let on_axis = eta_at(0.0);
+        assert!(on_axis > 0.0, "{on_axis}");
+        for offset in [1e-12, 1e-9, 1e-7, 1e-6] {
+            let eta = eta_at(offset);
+            assert!(
+                (eta - on_axis).abs() < 1e-6 * on_axis,
+                "{offset}: {eta} vs {on_axis}"
+            );
+        }
+        // Far enough out for the old formula too: η changes only smoothly.
+        let off = eta_at(1e-3);
+        assert!((off - on_axis).abs() < 1e-2 * on_axis, "{off} vs {on_axis}");
     }
 }
