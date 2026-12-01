@@ -3,7 +3,7 @@ name = "gr-raytracer-python-tools"
 version = "0.1.0"
 description = "Python helper scripts for gr_raytracer"
 readme = "scripts/Readme.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
     "manim>=0.19.0",
     "matplotlib>=3.10.0",
