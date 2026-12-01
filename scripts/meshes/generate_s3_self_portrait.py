@@ -31,6 +31,8 @@ Spaces (--space) and their figures, written to resources/<space>-self-portrait/:
                  fill --fill of a cube of side --cube centred on them (size and centre printed);
   poincare       the 3-sphere for the Poincare dodecahedral space: planet 0.05 R, dip 75, the
                  eye at the centre of the dodecahedron, the figure within 0.24 R of it;
+  quaternionic   the 3-sphere for the quaternionic space: the Poincare figure scaled to its
+                 larger cube (planet 0.125 R), so that a turned copy shows straight ahead;
   hyperbolic     hyperbolic space of curvature radius R = 1, the Poincare ball: planet 0.16 R,
                  dip 75, and row.obj, planets of 0.3 R at 1, 2, 3 and 4 R ahead;
   seifert-weber  hyperbolic space: a planet of 0.45 R (dip 60) at the centre of the
@@ -1300,6 +1302,7 @@ DEFAULTS = {
     "s3": (0.1, 32.0, "s3"),
     "flat": (0.1, 75.0, "flat"),
     "poincare": (0.05, 75.0, "s3"),
+    "quaternionic": (0.125, 75.0, "s3"),
     "hyperbolic": (0.16, 75.0, "hyperbolic"),
     "seifert-weber": (0.45, 60.0, "hyperbolic"),
 }
@@ -1411,7 +1414,7 @@ def main():
             trace = seifert_weber_trace(figure, caster, 12.0)
             note = ". nothing within 12 R"
         else:
-            parser.error("--map is not available for plain hyperbolic space")
+            parser.error(f"--map is not available for {args.space}")
 
         def letter_case(result):
             name, copy = result
