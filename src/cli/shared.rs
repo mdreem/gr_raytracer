@@ -790,6 +790,7 @@ fn get_texture_mapper(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::PI;
     use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::spacetimes::kerr::Kerr;
     use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
