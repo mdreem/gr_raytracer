@@ -79,8 +79,11 @@ fn kerr_shadow_edge_misses<G: Geometry<Chart = KerrChart>>(
         let r_orbit = r_min + (r_max - r_min) * (k as f64 + 0.5) / orbits as f64;
         let (lambda, eta) = critical_parameters(r_s, a, r_orbit);
         for (scale, expected) in [(1.0 - delta, true), (1.0 + delta, false)] {
-            // Scaling (λ, η) by (s, s²) scales the image point on the sky of a
-            // distant observer by s, and the shadow is convex around the origin.
+            // Scaling (λ, η) by (s, s²) moves the image point on the sky of a
+            // distant observer inwards for s < 1 and outwards for s > 1 (by
+            // exactly s only in the equatorial plane, where β² = η), and the
+            // shadow is convex around the origin. The exact classifier
+            // confirms the expected class for each.
             let (l, e) = (lambda * scale, eta * scale * scale);
             assert_eq!(photon_captured(r_s, a, l, e, 20.0, false), Some(expected));
             for &theta0 in thetas {
