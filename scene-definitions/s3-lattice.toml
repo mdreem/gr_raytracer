@@ -12,6 +12,11 @@ celestial_temperature = 0.0
 [celestial_texture.BlackBody]
 beaming_exponent = 0.0
 
+# Adaptive sampling with 2x2 strata: enough to antialias mesh edges and texture stripes,
+# at a quarter of the default 4x4's cost.
+[adaptive_sampling]
+samples_per_axis = 2
+
 [geometry_type.HyperSphere]
 radius = 10.0
 
