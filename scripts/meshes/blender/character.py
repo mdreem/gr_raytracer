@@ -8,10 +8,15 @@ A stylised human, 1.75 m and 7.3 heads tall, arms hanging relaxed, in short slee
   - body parts and clothes are skin-modifier skeletons (a vertex per joint with a radius),
     smoothed by subdivision: neck, forearms and hands (skin), shirt (torso and sleeves),
     trousers, shoes; only what is visible is modelled, the clothes are the surface;
-  - the head is a subdivided ellipsoid shaped in place: skull, narrower jaw and chin, brow
-    ridge, eye sockets, nose, cheeks; ears are flattened ellipsoids, the eyes spheres in the
-    sockets;
-  - the hair is a closed cap over the scalp, fuller on the crown and the back.
+  - the head follows stylised proportions (Loomis's thirds, the eyes a little below the middle,
+    about five eyes wide): a sphere mesh, finest around the face, shaped in place into a
+    skull with an upright face, a narrower, squarer jaw and chin, brow ridge, cheekbones, a
+    nose with a bridge, tip and nostril wings, lips and the eye sockets; ears are flattened
+    ellipsoids between the brow and the nose's base;
+  - the eyes are patches of spheres seen through almond openings between eyelids, shells over
+    the eyes in the sockets' cones;
+  - the hair is a closed cap over the scalp, fullest on the crown and rounding smoothly over
+    the sides and the back, its hairline a smooth curve with the locks' tips at the nape.
 
 Blender's frame is Z up with the figure facing -Y, soles at Z = 0. The OBJs are written in the
 renderer's frame: the camera point at the origin, forward +z, up -y, right (the figure's right
@@ -27,6 +32,7 @@ UV coordinates are projections, chosen per material so that the generated textur
   trousers  u around each leg, v the height;
   eyes      v the angle from the eye's axis, so the iris is a band of v;
   skin and shoes: cylindrical about the vertical, for plain textures.
+Triangles across a seam where u wraps from 1 to 0 get their own vertices at u = 1.
 With --snapshot, workbench renders from the front, side, back and three quarters go to DIR.
 """
 import math
@@ -43,11 +49,16 @@ HEIGHT = 1.75
 HEAD_TOP = HEIGHT
 HEAD_CENTRE = Vector((0.0, 0.0, 1.627))
 # Half-axes of the skull: width, depth, height.
-HEAD_AXES = Vector((0.076, 0.098, 0.118))
-EYE_HEIGHT = 1.633
+HEAD_AXES = Vector((0.079, 0.099, 0.118))
+# The face in thirds (Loomis): brow to nose base as nose base to chin; the eyes a little below
+# the middle of the head, as stylised faces have them.
+EYE_HEIGHT = 1.629
 EYE_SPACING = 0.032  # from the midline
 EYE_RADIUS = 0.0155
-NOSE_TIP = Vector((0.0, -0.118, 1.600))
+NOSE_TIP = Vector((0.0, -0.118, 1.596))
+NOSE_BASE = 1.587
+MOUTH = EYE_HEIGHT - 0.064
+CHIN = 1.517
 CAMERA_MARGIN = 0.01  # in front of the nose tip
 HAIR_REACH = math.radians(162)  # from the back of the head to the forehead hairline
 
@@ -135,61 +146,183 @@ def bump(p, centre, size, height):
 # ---------------------------------------------------------------------------- head
 
 
-def head_surface(direction):
-    """The point of the head's surface in the unit direction `direction` from the head's centre
-    (figure facing -Y): an ellipsoidal skull with a narrower jaw, then the face."""
-    d = Vector(direction).normalized()
+def smoothstep(edge0, edge1, x):
+    t = min(max((x - edge0) / (edge1 - edge0), 0.0), 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def skull(d):
+    """The head's base shape, without the face's features, at the unit direction d from the
+    head's centre (figure facing -Y), relative to the centre: an ellipsoid with a narrower jaw,
+    a flat front whose lower part stays forward down to the chin (an upright face, not one
+    tilted back), and a fuller back of the skull curving in to the nape."""
     p = Vector((d.x * HEAD_AXES.x, d.y * HEAD_AXES.y, d.z * HEAD_AXES.z))
-    # Jaw and chin: narrower and pulled forward below the cheekbones.
-    below = max(0.0, -d.z - 0.15)
-    p.x *= 1.0 - 0.45 * below ** 1.3
-    p.y *= 1.0 - 0.18 * below * (1.0 if d.y > 0 else 0.4)
-    # Flatter face, fuller back of the skull.
+    # Squarer below the front, a superellipse, so that the chin and the jaw stay forward.
+    n = 2.0 + 0.75 * smoothstep(0.0, 0.35, -d.y) * smoothstep(0.0, 0.35, -d.z)
+    p *= 1.0 / (abs(d.x) ** n + abs(d.y) ** n + abs(d.z) ** n) ** (1.0 / n)
+    below = max(0.0, -d.z - 0.2) / 0.8  # 0 at the cheekbones, 1 under the chin
+    p.x *= (1.0 - 0.40 * below ** 1.1) * (1.0 + 0.08 * max(0.0, d.z))
+    p.z *= 1.0 - (0.04 * d.z if d.z > 0 else 0.08 * -d.z)
     if d.y < 0:
-        p.y *= 0.93
+        p.y *= 0.93 * (1.0 + 0.2 * d.x * d.x)
     else:
-        p.y *= 1.0 + 0.06 * max(0.0, d.z + 0.2)
-    world = HEAD_CENTRE + p
-    front = max(0.0, -d.y)
-    out = Vector((0.0, -1.0, 0.0))
+        p.y *= (1.0 + 0.07 * max(0.0, d.z + 0.2)) * (1.0 - 0.12 * below)
+    return p
+
+
+def midline_front(z):
+    """The point of the skull on the face's midline at the height z."""
+    lo, hi = -math.pi / 2, math.pi / 2
+    for _ in range(50):
+        a = (lo + hi) / 2
+        if (HEAD_CENTRE + skull(Vector((0.0, -math.cos(a), math.sin(a))))).z < z:
+            lo = a
+        else:
+            hi = a
+    return HEAD_CENTRE + skull(Vector((0.0, -math.cos(lo), math.sin(lo))))
+
+
+def face(world, front):
+    """How far the face's features stand out (along -Y) at the skull point `world`, `front`
+    being how much the point faces forward."""
     offset = 0.0
-    # Brow ridge above the eyes.
-    offset += front * bump(world, (0.0, 0.0, EYE_HEIGHT + 0.022), (0.05, 1.0, 0.012), 0.007)
-    # Eye sockets.
+    # Brow ridge, and an arch over each eye.
+    offset += front * bump(world, (0.0, 0.0, EYE_HEIGHT + 0.021), (0.05, 1.0, 0.011), 0.005)
     for side in (-1, 1):
-        offset -= front * bump(
-            world, (side * EYE_SPACING, 0.0, EYE_HEIGHT), (0.025, 1.0, 0.014), 0.018
-        )
-    # Nose: a ridge from the brow down to the tip.
-    nose = bump(world, (0.0, 0.0, HEAD_CENTRE.z - 0.014), (0.014, 1.0, 0.03), 0.018)
-    nose += bump(world, (0.0, 0.0, NOSE_TIP.z), (0.014, 1.0, 0.012), 0.012)
-    offset += front ** 4 * nose
-    # Cheekbones and chin.
+        offset += front * bump(world, (side * 0.031, 0.0, EYE_HEIGHT + 0.019),
+                               (0.022, 1.0, 0.008), 0.003)
+        # Cheekbones.
+        offset += front * bump(world, (side * 0.047, 0.0, EYE_HEIGHT - 0.027),
+                               (0.02, 1.0, 0.016), 0.004)
+    # Nose: a narrow bridge from between the eyes widening to a rounded tip, its underside
+    # turning back to the face at the nose's base, and the wings of the nostrils.
+    root = EYE_HEIGHT + 0.004
+    tip_height = midline_front(NOSE_TIP.z).y - NOSE_TIP.y
+    t = (root - world.z) / (root - NOSE_TIP.z)
+    if t > -0.3:
+        if t <= 1.0:
+            height = tip_height * (0.22 + 0.78 * max(t, 0.0) ** 1.2) * smoothstep(-0.3, 0.1, t)
+            width = 0.0055 + 0.0045 * max(t, 0.0) ** 2
+        else:
+            u = (NOSE_TIP.z - world.z) / (NOSE_TIP.z - NOSE_BASE)
+            height = tip_height * math.sqrt(max(0.0, 1.0 - u * u))
+            width = 0.010
+        offset += front ** 2 * height * math.exp(-((world.x / width) ** 2))
     for side in (-1, 1):
-        offset += front * bump(world, (side * 0.048, 0.0, HEAD_CENTRE.z - 0.034), (0.02, 1.0, 0.018), 0.004)
-    offset += front * bump(world, (0.0, 0.0, HEAD_CENTRE.z - 0.104), (0.022, 1.0, 0.014), 0.008)
-    # Lips, a slight swelling above the chin.
-    offset += front ** 2 * bump(world, (0.0, 0.0, HEAD_CENTRE.z - 0.067), (0.022, 1.0, 0.006), 0.004)
-    return world + offset * out
+        offset += front ** 2 * bump(world, (side * 0.012, 0.0, NOSE_BASE + 0.007),
+                                    (0.006, 1.0, 0.006), 0.007)
+    # Mouth: the muzzle's gentle volume, the lips, and the line between them.
+    offset += front * bump(world, (0.0, 0.0, MOUTH), (0.03, 1.0, 0.024), 0.004)
+    offset += front ** 2 * bump(world, (0.0, 0.0, MOUTH + 0.0045), (0.02, 1.0, 0.0045), 0.0035)
+    offset += front ** 2 * bump(world, (0.0, 0.0, MOUTH - 0.0055), (0.018, 1.0, 0.005), 0.004)
+    offset -= front ** 2 * bump(world, (0.0, 0.0, MOUTH), (0.02, 1.0, 0.0012), 0.0015)
+    # Chin.
+    offset += front * bump(world, (0.0, 0.0, CHIN + 0.016), (0.018, 1.0, 0.012), 0.009)
+    return offset
+
+
+# The eye's opening between the lids, in degrees from the eye's axis: half its width, and how
+# far the upper and lower lids stand from the axis in the middle. The iris is 26 degrees round
+# the axis (see eyes_texture), so the upper lid covers its top a little and the lower one
+# touches its bottom. EYE_OPENING in generate_s3_self_portrait.py must match.
+EYE_OPENING = (52.0, 24.0, 25.0)
+# The socket around each eye: a cone from the eye's centre whose half-angle (degrees) is given
+# towards the ear, the nose, up and down; the face is cut back inside it, so that the lids
+# (EYE_LID thick) show between the opening and the cone and the head hides the eye from behind.
+EYE_SOCKET = (64.0, 55.0, 47.0, 40.0)
+EYE_LID = 0.0013
+EYE_RECESS = 0.0015  # the front of the eye behind the face's surface
+
+
+def lid_edges(h):
+    """The lower and upper lids' edges (degrees up from the axis) at h degrees across."""
+    half, upper, lower = EYE_OPENING
+    t = h / half
+    if abs(t) >= 1.0:
+        return 0.0, 0.0
+    return -lower * (1 - t * t) ** 0.8, upper * (1 - t * t) ** 0.6
+
+
+def eye_point(centre, side, h, v, radius):
+    """The point at h degrees towards the ear and v up from the eye's axis."""
+    h, v = math.radians(h), math.radians(v)
+    return centre + radius * Vector((side * math.sin(h) * math.cos(v),
+                                     -math.cos(h) * math.cos(v), math.sin(v)))
+
+
+def seat_eyes():
+    """The eyes' centres, EYE_RECESS behind the face's front in front of them."""
+    centres = []
+    for side in (-1, 1):
+        target = Vector((side * EYE_SPACING, 0.0, EYE_HEIGHT))
+        d = Vector((target.x, -1.0, target.z - HEAD_CENTRE.z)).normalized()
+        for _ in range(20):
+            point = head_surface(d, carve=False)
+            d = (d + Vector((target.x - point.x, 0.0, target.z - point.z)) * 8).normalized()
+        centres.append(Vector((target.x, point.y + EYE_RADIUS + EYE_RECESS, target.z)))
+    return centres
+
+
+def socket_carve(world, centres):
+    """`world` moved back (+Y) out of the eyes' socket cones, with a soft rim."""
+    tangents = [math.tan(math.radians(a)) for a in EYE_SOCKET]
+    for centre, side in zip(centres, (-1, 1)):
+        q = world - centre
+        a, b, f = side * q.x, q.z, -q.y
+        ta = tangents[0] if a > 0 else tangents[1]
+        tb = tangents[2] if b > 0 else tangents[3]
+        cone = math.hypot(a / ta, b / tb)
+        k = 0.0015
+        if f - cone > -12 * k:
+            m = min(f, cone)
+            soft = m - k * math.log(math.exp((m - f) / k) + math.exp((m - cone) / k))
+            world = world + Vector((0.0, f - soft, 0.0))
+    return world
+
+
+CENTRES = []
+
+
+def head_surface(direction, carve=True):
+    """The point of the head's surface in the unit direction `direction` from the head's centre
+    (figure facing -Y): the skull, the face's features, and the eye sockets."""
+    d = Vector(direction).normalized()
+    world = HEAD_CENTRE + skull(d)
+    front = max(0.0, -d.y)
+    world += Vector((0.0, -face(world, front), 0.0))
+    if carve and front > 0:
+        world = socket_carve(world, CENTRES)
+    return world
 
 
 def head():
+    """A UV sphere, its rings and segments drawn together around the face (about 2 mm apart
+    there), mapped onto head_surface."""
     bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=32, radius=1.0)
+    bmesh.ops.create_uvsphere(bm, u_segments=144, v_segments=96, radius=1.0)
     for v in bm.verts:
-        v.co = head_surface(v.co)
-    return bmesh_object("head", bm, levels=1)
+        c = v.co.normalized()
+        azimuth = math.atan2(c.x, -c.y)
+        polar = math.acos(max(-1.0, min(1.0, c.z)))
+        azimuth -= 0.55 * math.sin(azimuth)
+        polar += 0.45 * math.sin(2 * polar) / 2
+        v.co = head_surface((math.sin(polar) * math.sin(azimuth),
+                             -math.sin(polar) * math.cos(azimuth), math.cos(polar)))
+    return bmesh_object("head", bm)
 
 
 def ears():
+    """Flattened ellipsoids between the brow and the nose's base, set behind the head's middle,
+    flaring out a little and leaning back."""
     parts = []
     for side in (-1, 1):
-        rotation = Matrix.Rotation(side * math.radians(18), 4, "Z")
+        rotation = (Matrix.Rotation(side * math.radians(20), 4, "Z")
+                    @ Matrix.Rotation(math.radians(-12), 4, "X"))
         parts.append(
             ellipsoid(
                 f"ear{side}",
-                Vector((side * (HEAD_AXES.x - 0.004), 0.012, HEAD_CENTRE.z - 0.010)),
-                (0.011, 0.024, 0.032),
+                Vector((side * (HEAD_AXES.x - 0.005), 0.016, (EYE_HEIGHT + NOSE_BASE) / 2 + 0.002)),
+                (0.010, 0.021, 0.031),
                 rotation=rotation,
                 levels=1,
             )
@@ -197,12 +330,46 @@ def ears():
     return parts
 
 
-def eyes(head_object):
-    """The fronts of the eyeballs, set deep in their sockets: spherical caps around the eye's
-    axis, closed behind by a flat disk inside the skull. A ray that comes back to the camera
-    point from behind, as on the 3-sphere, must not meet an eye before the head: so each cap is
-    as wide as it can be (up to 50 degrees from the axis) while every point of it is hidden from
-    behind by the head, as seen from the camera point."""
+def grid_object(name, rows):
+    """A quad grid through the rows of points."""
+    bm = bmesh.new()
+    verts = [[bm.verts.new(p) for p in row] for row in rows]
+    for r0, r1 in zip(verts, verts[1:]):
+        for i in range(len(r0) - 1):
+            bm.faces.new([r0[i], r0[i + 1], r1[i + 1], r1[i]])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return bmesh_object(name, bm)
+
+
+def lids(centres):
+    """The eyelids, skin: shells EYE_LID thick over each eye beyond the opening, rounded down
+    to the eye at their edges, reaching round the eye into the socket's walls."""
+    parts = []
+    hs = [-80 + 160 * i / 56 for i in range(57)]
+    for centre, side in zip(centres, (-1, 1)):
+        for upper in (True, False):
+            rows = []
+            for j in range(13):
+                s = (j / 12) ** 1.6
+                row = []
+                for h in hs:
+                    lo, hi = lid_edges(h)
+                    edge = hi if upper else lo
+                    v = edge + (80 - edge) * s if upper else edge - (80 + edge) * s
+                    rise = min(1.0, abs(v - edge) / 5.0)
+                    radius = EYE_RADIUS + 0.0002 + (EYE_LID - 0.0002) * math.sqrt(rise)
+                    row.append(eye_point(centre, side, h, v, radius))
+                rows.append(row)
+            parts.append(grid_object(f"lid{side}{'u' if upper else 'l'}", rows))
+    return parts
+
+
+def eyes(head_object, centres):
+    """The fronts of the eyeballs, as much as shows between the lids and a little more: a
+    patch of the sphere around the opening. A ray that comes back to the camera point from
+    behind, as on the 3-sphere, must not meet an eye before the head: every point of each patch
+    must be hidden from behind by the head, as seen from the camera point; the sockets' cones
+    see to that, and this checks it."""
     from mathutils.bvhtree import BVHTree
 
     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -215,57 +382,62 @@ def eyes(head_object):
         hit = tree.ray_cast(start, -d, 0.5)
         return hit[0] is not None and (hit[0] - start).length < 0.5 - 1e-5
 
-    def cap(centre, degrees):
-        bm = bmesh.new()
-        bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=24, radius=EYE_RADIUS)
-        cut = math.cos(math.radians(degrees)) * EYE_RADIUS
-        bmesh.ops.delete(bm, geom=[v for v in bm.verts if -v.co.y < cut - 1e-9], context="VERTS")
-        bmesh.ops.holes_fill(bm, edges=bm.edges, sides=0)
-        bmesh.ops.translate(bm, vec=centre, verts=bm.verts)
-        return bm
-
     parts = []
-    for side in (-1, 1):
-        # The shallowest seat at which a cap of at least 30 degrees is hidden from behind, and
-        # the widest such cap there.
-        found = None
-        for depth in (1.4, 1.6, 1.8, 2.0, 2.2, 2.4):
-            centre = Vector((side * EYE_SPACING, 0.0, EYE_HEIGHT))
-            surface = head_surface(centre - HEAD_CENTRE + Vector((0.0, -1.0, 0.0)) * 0.5)
-            centre.y = surface.y + EYE_RADIUS * depth
-            for degrees in range(50, 29, -2):
-                bm = cap(centre, degrees)
-                if all(hidden_from_behind(v.co) for v in bm.verts):
-                    found = (bm, centre, depth, degrees)
-                    break
-                bm.free()
-            if found:
-                break
-        bm, centre, depth, degrees = found
-        eye = bmesh_object(f"eye{side}", bm)
+    half = EYE_OPENING[0] + 6
+    for centre, side in zip(centres, (-1, 1)):
+        rows = []
+        for j in range(17):
+            s = j / 16
+            row = []
+            for i in range(45):
+                h = -half + 2 * half * i / 44
+                lo, hi = lid_edges(h)
+                row.append(eye_point(centre, side, h, (lo - 5) + (hi - lo + 10) * s, EYE_RADIUS))
+            rows.append(row)
+        eye = grid_object(f"eye{side}", rows)
+        hidden = sum(hidden_from_behind(v.co) for v in eye.data.vertices)
+        total = len(eye.data.vertices)
+        if hidden < total:
+            raise SystemExit(f"eye {side}: {total - hidden} of {total} points seen from behind")
         eye["centre"] = tuple(centre)
-        print(f"eye {side}: centre {depth} radii behind the socket, cap of {degrees} degrees")
+        print(f"eye {side}: centre {tuple(round(c, 4) for c in centre)}, all {total} points "
+              "hidden from behind")
         parts.append(eye)
     return parts
 
 
 # How far from the back of the head the hair reaches (degrees) against gamma (degrees from up,
 # either side): to the forehead on top, behind and above the ears at the sides, to the nape.
-HAIRLINE = [(0, 157), (40, 147), (70, 124), (88, 94), (105, 76), (135, 64), (180, 61)]
+# hairline() runs a smooth curve through them; HAIRLINE in generate_s3_self_portrait.py must
+# match.
+HAIRLINE = [(0, 156), (30, 152), (55, 141), (75, 121), (90, 99), (105, 81), (125, 71),
+            (150, 66), (180, 65)]
 
 
 def hairline(gamma):
     """How far from the back of the head the hair reaches in the direction gamma (from up
-    towards the figure's right), interpolating HAIRLINE."""
+    towards the figure's right): a monotone cubic through HAIRLINE, flat at the top and the
+    nape, so that the line has no corners and no bumps, and the locks' tips (hair_tips)."""
     g = math.degrees(abs(math.atan2(math.sin(gamma), math.cos(gamma))))
-    for (g0, b0), (g1, b1) in zip(HAIRLINE, HAIRLINE[1:]):
-        if g <= g1:
-            t = (g - g0) / (g1 - g0)
-            t = t * t * (3 - 2 * t)
-            # A slightly irregular line, not a drawn curve.
-            wobble = 1.2 * math.sin(7 * gamma) + 0.8 * math.sin(11 * gamma + 1.0)
-            return math.radians(b0 + t * (b1 - b0) + wobble)
-    return math.radians(HAIRLINE[-1][1])
+    xs = [k[0] for k in HAIRLINE]
+    ys = [k[1] for k in HAIRLINE]
+    slopes = [(ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) for i in range(len(xs) - 1)]
+    tangents = [0.0] + [(a + b) / 2 if a * b > 0 else 0.0 for a, b in zip(slopes, slopes[1:])] + [0.0]
+    for i in range(len(xs) - 1):
+        if g <= xs[i + 1]:
+            w = xs[i + 1] - xs[i]
+            t = (g - xs[i]) / w
+            value = ((2 * t**3 - 3 * t**2 + 1) * ys[i] + (t**3 - 2 * t**2 + t) * w * tangents[i]
+                     + (-2 * t**3 + 3 * t**2) * ys[i + 1] + (t**3 - t**2) * w * tangents[i + 1])
+            return math.radians(value + hair_tips(g, math.degrees(math.atan2(math.sin(gamma), math.cos(gamma)))))
+    return math.radians(ys[-1])
+
+
+def hair_tips(g, signed):
+    """Degrees the hair's locks reach past the smooth hairline at g degrees from up (signed: the
+    same towards the right): rounded tips at the nape."""
+    nape = smoothstep(135.0, 165.0, g) * 2.5 * ((1 + math.cos(2 * math.pi * signed / 17.0)) / 2) ** 2
+    return nape
 
 
 def hair_direction(beta, gamma):
@@ -275,18 +447,21 @@ def hair_direction(beta, gamma):
                    math.sin(beta) * math.cos(gamma)))
 
 
-def hair(rings=32, segments=96):
+def hair(rings=30, segments=168):
     """A closed cap over the scalp on a grid of rings around the back of the head out to the
-    hairline: an outer surface lifted off the skull, fuller on the crown and the back, an inner
-    one just under it, and a band joining them along the hairline."""
+    hairline: an outer surface lifted off the skull, fullest on the crown and rounding smoothly
+    over the sides and the back, an inner one just under it, and a band joining them along the
+    hairline."""
     def surface(beta, gamma, lift):
         d = hair_direction(beta, gamma)
-        skull = HEAD_CENTRE + Vector((d.x * HEAD_AXES.x, d.y * HEAD_AXES.y * 1.04,
-                                      d.z * HEAD_AXES.z))
+        base = HEAD_CENTRE + skull(d)
+        up = 0.5 + 0.5 * d.z
+        back = 0.5 + 0.5 * d.y
+        fullness = (0.003 + 0.012 * up * up + 0.005 * back * up + 0.006 * d.x * d.x * up
+                    + 0.003 * max(0.0, -d.y) * up)
         # Thinner towards the hairline.
-        edge = beta / hairline(gamma)
-        fullness = 0.004 + 0.012 * max(0.0, d.z) + 0.006 * max(0.0, d.y)
-        return skull + d * lift * (fullness * (1 - 0.7 * edge ** 4) + 0.001)
+        edge = min(1.0, beta / hairline(gamma))
+        return base + d * lift * (fullness * (1 - 0.72 * edge ** 3) + 0.0012)
 
     bm = bmesh.new()
     layers = []
@@ -313,13 +488,12 @@ def hair(rings=32, segments=96):
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bmesh_object("hair", bm)
 
-
 # ---------------------------------------------------------------------------- body and clothes
 
 
 def neck():
-    joints = [(0.0, 0.012, 1.42), (0.0, 0.012, 1.50), (0.0, 0.008, 1.56)]
-    return skin_object("neck", joints, [(0, 1), (1, 2)], [0.062, 0.057, 0.052])
+    joints = [(0.0, 0.016, 1.42), (0.0, 0.016, 1.49), (0.0, 0.010, 1.55)]
+    return skin_object("neck", joints, [(0, 1), (1, 2)], [0.056, 0.050, 0.047])
 
 
 def shirt():
@@ -485,6 +659,22 @@ def eye_uv(p, centre):
 def write_obj(path, objects, uv, comment):
     vertices, faces = triangles(objects)
     uvs = [uv(p) for p in vertices]
+    # Triangles across the seam where u wraps from 1 to 0 would stretch over the whole texture:
+    # their vertices on the u = 0 side get copies at the u = 1 edge.
+    copies = {}
+    for i, face in enumerate(faces):
+        us = [uvs[k][0] for k in face]
+        if max(us) - min(us) > 0.5:
+            moved = []
+            for k in face:
+                if uvs[k][0] < 0.5:
+                    if k not in copies:
+                        copies[k] = len(vertices)
+                        vertices.append(vertices[k])
+                        uvs.append((1.0, uvs[k][1]))
+                    k = copies[k]
+                moved.append(k)
+            faces[i] = tuple(moved)
     with open(path, "w") as out:
         out.write(f"# {comment}, by scripts/meshes/blender/character.py.\n")
         out.write("# Renderer frame: the camera point at the origin, forward +z, up -y, metres.\n")
@@ -517,11 +707,13 @@ def snapshot(directory, parts):
     for name, (angle, height, scale) in {
         "front": (0, 0.9, 2.0), "side": (90, 0.9, 2.0), "back": (180, 0.9, 2.0),
         "three-quarter": (35, 0.9, 2.0), "face": (20, 1.62, 0.36), "head-back": (200, 1.64, 0.36),
+        "head-front": (0, 1.62, 0.32), "head-side": (90, 1.62, 0.32),
     }.items():
         a = math.radians(angle)
         camera.location = (5 * math.sin(a), -5 * math.cos(a), height)
         camera.rotation_euler = (math.pi / 2, 0, a)
         camera.data.ortho_scale = scale
+        scene.render.resolution_x, scene.render.resolution_y = (600, 900) if scale > 1 else (600, 600)
         scene.render.filepath = os.path.join(directory, f"{name}.png")
         bpy.ops.render.render(write_still=True)
 
@@ -536,10 +728,11 @@ def main():
         if flag == "--snapshot":
             shots = value
     clear_scene()
+    CENTRES[:] = seat_eyes()
     parts = {
-        "skin": [head_object := head(), *ears(), neck(), arms()],
+        "skin": [head_object := head(), *lids(CENTRES), *ears(), neck(), arms()],
         "hair": [hair()],
-        "eyes": eyes(head_object),
+        "eyes": eyes(head_object, CENTRES),
         "shirt": [shirt()],
         "trousers": [trousers()],
         "shoes": shoes(),

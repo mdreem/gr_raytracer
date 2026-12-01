@@ -43,7 +43,7 @@ scene.collection.objects.link(cam); scene.camera = cam
 cam.data.type = "ORTHO"
 os.makedirs(out, exist_ok=True)
 # Head centre in Blender coordinates of the imported frame (camera point at the origin).
-head = Vector((0, 0.128, -0.006))
+head = Vector((0, 0.128, -0.002))
 for name, (angle, centre, scale, res) in {
     "front": (0, Vector((0, 0.128, -0.88)), 2.0, (500, 900)),
     "back": (180, Vector((0, 0.128, -0.88)), 2.0, (500, 900)),
