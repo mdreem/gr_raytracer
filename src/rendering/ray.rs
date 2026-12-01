@@ -3,7 +3,6 @@ use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::point::Point;
 use crate::rendering::error::RaytracerError;
-use crate::rendering::integration::dense_output::DenseRaySegment;
 use crate::rendering::integration::integrator::Step;
 use std::io::Write;
 use std::ops::Index;
@@ -28,34 +27,11 @@ impl<C: Chart> Ray<C> {
 
 pub struct IntegratedRay<C: CartesianConvertible> {
     pub steps: Vec<Step<C>>,
-    dense_segments: Vec<DenseRaySegment<C>>,
 }
 
 impl<C: CartesianConvertible> IntegratedRay<C> {
     pub fn new(steps: Vec<Step<C>>) -> Self {
-        Self {
-            steps,
-            dense_segments: Vec::new(),
-        }
-    }
-
-    pub fn with_dense_output(
-        steps: Vec<Step<C>>,
-        dense_segments: Vec<DenseRaySegment<C>>,
-    ) -> Self {
-        debug_assert!(
-            dense_segments.is_empty() || dense_segments.len() == steps.len().saturating_sub(1)
-        );
-        Self {
-            steps,
-            dense_segments,
-        }
-    }
-
-    /// Segment `i` covers `steps[i]` to `steps[i + 1]`. Empty unless dense
-    /// output was requested; evaluating a segment uses its original chart.
-    pub fn dense_segments(&self) -> &[DenseRaySegment<C>] {
-        &self.dense_segments
+        Self { steps }
     }
 
     pub fn save(&self, write: &mut dyn Write) -> Result<(), RaytracerError> {

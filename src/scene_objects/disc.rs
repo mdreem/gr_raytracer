@@ -2,6 +2,7 @@ use crate::geometry::coordinates::chart::GeometryChart;
 use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
 use crate::rendering::error::RaytracerError;
+use crate::rendering::integration::hermite::hermite_coefficients;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
 use crate::rendering::light::temperature::TemperatureComputer;
@@ -162,10 +163,7 @@ impl<C: GeometryChart> Hittable<C> for Disc {
         // p'(t) = (6 t^2 - 6 t) p0 + (3 t^2 - 4 t + 1) m0 + (-6 t^2 + 6 t) p1 + (3 t^2 - 2 t) m1
         //       = m0 + (-4 m0 - 2 m1 - 6 p0 + 6 p1) t + (3 m0 + 3 m1 + 6 p0 - 6 p1) t^2
 
-        let c0 = p0;
-        let c1 = m0;
-        let c2 = -3.0 * p0 - 2.0 * m0 + 3.0 * p1 - m1;
-        let c3 = 2.0 * p0 + m0 - 2.0 * p1 + m1;
+        let [c0, c1, c2, c3] = hermite_coefficients(p0, p1, m0, m1);
 
         let a = 3.0 * c3;
         let b = 2.0 * c2;

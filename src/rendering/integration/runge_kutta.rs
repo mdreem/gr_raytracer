@@ -1,4 +1,5 @@
 use crate::rendering::error::RaytracerError;
+#[cfg(test)]
 use crate::rendering::integration::dense_output::HermiteDenseOutput;
 use crate::rendering::integration::integrator::IntegrationError;
 use nalgebra::OVector;
@@ -126,37 +127,46 @@ where
     (y_new, truncation_error, derivative_start)
 }
 
-/// Advance the ODE by one adaptive RKF45 step.
+/// One accepted adaptive step.
 ///
-/// Returns `(y_new, h_taken, h_next)`:
-/// * `y_new`    — the state advanced by `h_taken`,
-/// * `h_taken`  — the step size actually used to produce `y_new` (use this to
-///   advance the integration parameter, i.e. `t += h_taken`),
-/// * `h_next`   — the suggested step size for the following call.
-///
-/// Keeping `h_taken` and `h_next` separate matters: the controller's proposed
+/// Keeping `h_taken` and `h_next` apart matters: the controller's proposed
 /// next step can differ from the step just taken, so advancing `t` by the
 /// proposal would desynchronise the recorded parameterisation from the state.
+#[derive(Debug)]
+pub struct AcceptedStep<D: Dim>
+where
+    DefaultAllocator: Allocator<D>,
+{
+    /// The state advanced by `h_taken`.
+    pub state: OVector<f64, D>,
+    /// The step size actually used to produce `state`: advance the integration
+    /// parameter by this, `t += h_taken`.
+    pub h_taken: f64,
+    /// The step size suggested for the following call.
+    pub h_next: f64,
+}
+
+/// Advance the ODE by one adaptive RKF45 step.
 pub fn rkf45<D: Dim>(
     y: &OVector<f64, D>,
     t: f64,
     h: f64,
     epsilon: f64,
     f: &dyn OdeFunction<D>,
-) -> Result<(OVector<f64, D>, f64, f64), RaytracerError>
+) -> Result<AcceptedStep<D>, RaytracerError>
 where
     DefaultAllocator: Allocator<D>,
 {
-    let (end, h_taken, h_next, _) = rkf45_accepted(y, t, h, epsilon, f)?;
-    Ok((end, h_taken, h_next))
+    rkf45_accepted(y, t, h, epsilon, f).map(|(step, _)| step)
 }
 
-/// Advance one accepted RKF45 step and retain a cubic Hermite interpolant.
+/// Advance one accepted RKF45 step and retain a cubic Hermite interpolant (for tests).
 ///
 /// Returns `(dense_output, h_next)`. The output's step size is the step actually
 /// accepted, including adaptive retries. Reuses the first RK derivative and
 /// evaluates the ODE once more at the accepted endpoint. Interior accuracy is
 /// cubic Hermite accuracy, not a certified RK error bound.
+#[cfg(test)]
 pub fn rkf45_with_dense_output<D: Dim>(
     y: &OVector<f64, D>,
     t: f64,
@@ -167,21 +177,29 @@ pub fn rkf45_with_dense_output<D: Dim>(
 where
     DefaultAllocator: Allocator<D>,
 {
-    let (end, h_taken, h_next, derivative_start) = rkf45_accepted(y, t, h, epsilon, f)?;
-    let derivative_end = f.apply(t + h_taken, &end);
+    let (step, derivative_start) = rkf45_accepted(y, t, h, epsilon, f)?;
+    let derivative_end = f.apply(t + step.h_taken, &step.state);
     Ok((
-        HermiteDenseOutput::new(t, h_taken, y.clone(), end, derivative_start, derivative_end),
-        h_next,
+        HermiteDenseOutput::new(
+            t,
+            step.h_taken,
+            y.clone(),
+            step.state,
+            derivative_start,
+            derivative_end,
+        ),
+        step.h_next,
     ))
 }
 
+/// An accepted step and the derivative at its start.
 fn rkf45_accepted<D: Dim>(
     y: &OVector<f64, D>,
     t: f64,
     h: f64,
     epsilon: f64,
     f: &dyn OdeFunction<D>,
-) -> Result<(OVector<f64, D>, f64, f64, OVector<f64, D>), RaytracerError>
+) -> Result<(AcceptedStep<D>, OVector<f64, D>), RaytracerError>
 where
     DefaultAllocator: Allocator<D>,
 {
@@ -203,7 +221,12 @@ where
             // Halve the step size and retry — but if we have already hit the
             // minimum step, accept what we have rather than aborting the ray.
             if h_cur <= H_MIN {
-                return Ok((y_new, h_cur, h_cur, derivative_start));
+                let step = AcceptedStep {
+                    state: y_new,
+                    h_taken: h_cur,
+                    h_next: h_cur,
+                };
+                return Ok((step, derivative_start));
             }
             h_cur = (h_proposed / 2.0).clamp(H_MIN, H_MAX);
         } else {
@@ -213,7 +236,12 @@ where
             } else {
                 h_proposed
             };
-            return Ok((y_new, h_cur, h_next, derivative_start));
+            let step = AcceptedStep {
+                state: y_new,
+                h_taken: h_cur,
+                h_next,
+            };
+            return Ok((step, derivative_start));
         }
     }
     Err(RaytracerError::IntegrationError(
@@ -223,7 +251,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::rendering::integration::runge_kutta::{OdeFunction, rkf45, rkf45_with_dense_output};
+    use crate::rendering::integration::runge_kutta::{
+        AcceptedStep, OdeFunction, rkf45, rkf45_with_dense_output,
+    };
     use approx::assert_abs_diff_eq;
     use nalgebra::{Const, OVector, Vector2};
     use std::cell::Cell;
@@ -261,20 +291,20 @@ mod tests {
         let mut t = 0.0;
         let mut h = step_size;
         while t <= 25.0 {
-            let (y_new, h_taken, h_next) = rkf45(&y, t, h, 1e-10, &simple_equation).unwrap();
-            y = y_new;
-            t += h_taken;
-            h = h_next;
+            let step = rkf45(&y, t, h, 1e-10, &simple_equation).unwrap();
+            y = step.state;
+            t += step.h_taken;
+            h = step.h_next;
         }
         // `t` now advances by the step actually taken, so the state stays in
         // sync with the integration parameter and we can assert against solution(t).
         assert_abs_diff_eq!(y, solution_simple_equation(t), epsilon = 1e-5);
 
         while t <= 50.0 {
-            let (y_new, h_taken, h_next) = rkf45(&y, t, h, 1e-10, &simple_equation).unwrap();
-            y = y_new;
-            t += h_taken;
-            h = h_next;
+            let step = rkf45(&y, t, h, 1e-10, &simple_equation).unwrap();
+            y = step.state;
+            t += step.h_taken;
+            h = step.h_next;
         }
         assert_abs_diff_eq!(y, solution_simple_equation(t), epsilon = 1e-5);
     }
@@ -331,7 +361,11 @@ mod tests {
             calls: Cell::new(0),
         };
         let initial = Vector2::new(1.0, 2.0);
-        let (end, h_taken, h_next) = rkf45(&initial, 0.7, 1.0, 1e-12, &equation).unwrap();
+        let AcceptedStep {
+            state: end,
+            h_taken,
+            h_next,
+        } = rkf45(&initial, 0.7, 1.0, 1e-12, &equation).unwrap();
         let ordinary_calls = equation.calls.replace(0);
         assert!(
             h_taken < 1.0,
