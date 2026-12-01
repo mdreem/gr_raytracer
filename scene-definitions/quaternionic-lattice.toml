@@ -1,0 +1,61 @@
+# The structure of the quaternionic space, the spherical counterpart of the 3-torus: the
+# 3-sphere of radius 10 modulo the quaternion group Q8, a cube with opposite faces glued after a
+# quarter turn. Its 8 copies tile the 3-sphere, as the 3-torus's copies tile flat space without
+# end; compare three-torus-lattice.toml, seen from the same place relative to the cube.
+#
+# A rod runs from the centre of the fundamental domain to the centre of each face, one colour
+# per pair of opposite faces, with a dark band halfway and at the wall; through the walls they
+# join into the network connecting the copies of the domain. A short yellow flag points from
+# the centre in a direction no gluing preserves, so it shows how each copy is turned. Each copy
+# is dimmed to 0.85 for every wall a ray crossed to reach it (wrap_fade).
+#
+#   uv run scripts/meshes/generate_domain_lattice.py --space quaternionic
+celestial_temperature = 0.0
+wrap_fade = 0.85
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+[geometry_type.SphericalQuotient]
+kind = "Quaternionic"
+radius = 10.0
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/quaternionic-lattice/rods-0.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/quaternionic-lattice/rods-0.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/quaternionic-lattice/rods-1.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/quaternionic-lattice/rods-1.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/quaternionic-lattice/rods-2.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/quaternionic-lattice/rods-2.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/quaternionic-lattice/flag.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/quaternionic-lattice/flag.png"
