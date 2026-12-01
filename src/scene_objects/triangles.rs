@@ -1463,6 +1463,7 @@ mod tests {
         use crate::geometry::spacetimes::kerr_bl::KerrBL;
         use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
         use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
+        use crate::rendering::integration::dense_output::DenseRaySegment;
         use crate::rendering::ray::{IntegratedRay, Ray};
 
         fn rotated(rotation: f64) -> SphericalChart {
@@ -1474,6 +1475,21 @@ mod tests {
                 .get_spatial_vector_cartesian()
         }
 
+        /// A tightly integrated ray with the Hermite curves of its steps (the integrator's dense
+        /// output); usable as the ray itself.
+        struct DenseRay<C: GeometryChart> {
+            ray: IntegratedRay<C>,
+            segments: Vec<DenseRaySegment<C>>,
+        }
+
+        impl<C: GeometryChart> std::ops::Deref for DenseRay<C> {
+            type Target = IntegratedRay<C>;
+
+            fn deref(&self) -> &IntegratedRay<C> {
+                &self.ray
+            }
+        }
+
         /// A photon from `position` towards `direction` (both in the Cartesian view, the direction
         /// as seen by the geometry's tetrad there), integrated tightly with dense output: the true
         /// geodesic.
@@ -1482,7 +1498,7 @@ mod tests {
             chart: G::Chart,
             position: [f64; 3],
             direction: [f64; 3],
-        ) -> IntegratedRay<G::Chart> {
+        ) -> DenseRay<G::Chart> {
             let position = G::Chart::point_from_cartesian(
                 chart,
                 &Point::new_cartesian(0.0, position[0], position[1], position[2]),
@@ -1506,10 +1522,10 @@ mod tests {
                 geometry,
                 IntegrationConfiguration::new(20000, 40.0, 0.01, 1e-12),
             );
-            let (ray, _) = integrator
+            let (ray, segments, _) = integrator
                 .integrate_with_dense_output(&Ray::new(0, 0, position, momentum))
                 .unwrap();
-            ray
+            DenseRay { ray, segments }
         }
 
         /// Steps (i, j) of the ray spanning about `length` of Cartesian arc length, starting
@@ -1603,13 +1619,13 @@ mod tests {
         /// geodesic (the integrator's dense output, 50 samples per accepted step), with every
         /// sample transitioned into the home chart and the azimuth kept continuous.
         fn reference_hit<C: GeometryChart>(
-            ray: &IntegratedRay<C>,
+            ray: &DenseRay<C>,
             (i, j): (usize, usize),
             triangle: &Triangle<C>,
         ) -> Vector3<f64> {
             let home = triangle.home_chart;
             let mut samples: Vec<Vector3<f64>> = Vec::new();
-            for segment in &ray.dense_segments()[i..j] {
+            for segment in &ray.segments[i..j] {
                 for k in 0..50 {
                     let x = segment.sample_in_chart(k as f64 / 50.0, home).unwrap().x;
                     let mut v = x.vector.fixed_rows::<3>(1).into_owned();
@@ -1641,7 +1657,7 @@ mod tests {
 
         fn errors<G: Geometry>(
             geometry: &G,
-            ray: &IntegratedRay<G::Chart>,
+            ray: &DenseRay<G::Chart>,
             steps: (usize, usize),
             triangle: &Triangle<G::Chart>,
         ) -> Errors {
@@ -1660,7 +1676,7 @@ mod tests {
         /// at arc length `crossing` along the ray: Cartesian lengths 2 and 1.
         fn errors_on_long_steps<G: Geometry>(
             geometry: &G,
-            ray: &IntegratedRay<G::Chart>,
+            ray: &DenseRay<G::Chart>,
             crossing: f64,
         ) -> [Errors; 2] {
             let short = long_step(ray, crossing - 0.5, 1.0);

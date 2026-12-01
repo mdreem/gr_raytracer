@@ -1,19 +1,23 @@
 use crate::geometry::atlases::Atlas;
-use crate::geometry::coordinates::chart::GeometryChart;
+use crate::geometry::coordinates::chart::{Chart, GeometryChart};
 use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::geometry::{GeodesicSolver, Geometry};
 use crate::geometry::point::Point;
 use crate::rendering::error::RaytracerError;
+#[cfg(test)]
 use crate::rendering::integration::dense_output::DenseRaySegment;
 use crate::rendering::integration::integrator::StopReason::{
     CelestialSphereReached, CoordinateIsNan, HorizonReached,
 };
-use crate::rendering::integration::runge_kutta::{rkf45, rkf45_with_dense_output};
+use crate::rendering::integration::runge_kutta::rkf45;
+#[cfg(test)]
+use crate::rendering::integration::runge_kutta::rkf45_with_dense_output;
 use crate::rendering::integration::state::{EquationOfMotionState, get_position};
 use crate::rendering::ray::{IntegratedRay, Ray};
 use log::debug;
-use std::sync::Arc;
+#[cfg(test)]
+use std::rc::Rc;
 
 #[derive(Debug, Clone)]
 pub struct Step<C: CartesianConvertible> {
@@ -117,31 +121,115 @@ pub enum IntegrationError {
     NoStepsProduced,
 }
 
+/// How the integrator advances by one accepted step. Rendering uses `Plain`; tests keep the
+/// Hermite curve of every step with `DenseOutput`.
+trait Stepper<C: Chart> {
+    /// The integrator now uses the solver the geometry creates from `momentum`: at the start
+    /// and after each chart switch.
+    fn solver_created(&mut self, _momentum: &FourVector<C>) {}
+
+    /// The state after one accepted step from `y` at `t`, the step taken and the next one
+    /// suggested.
+    fn advance(
+        &mut self,
+        y: &EquationOfMotionState,
+        t: f64,
+        h: f64,
+        epsilon: f64,
+        solver: &dyn GeodesicSolver<Chart = C>,
+        step: usize,
+    ) -> Result<(EquationOfMotionState, f64, f64), RaytracerError>;
+}
+
+struct Plain;
+
+impl<C: Chart> Stepper<C> for Plain {
+    fn advance(
+        &mut self,
+        y: &EquationOfMotionState,
+        t: f64,
+        h: f64,
+        epsilon: f64,
+        solver: &dyn GeodesicSolver<Chart = C>,
+        _step: usize,
+    ) -> Result<(EquationOfMotionState, f64, f64), RaytracerError> {
+        rkf45(y, t, h, epsilon, solver)
+    }
+}
+
+/// Keeps a cubic Hermite curve for every accepted step, with a solver to decode its states:
+/// built from the same momentum as the integrator's, so the same solver.
+#[cfg(test)]
+struct DenseOutput<'g, G: Geometry> {
+    geometry: &'g G,
+    solver: Option<Rc<dyn GeodesicSolver<Chart = G::Chart>>>,
+    segments: Vec<DenseRaySegment<G::Chart>>,
+}
+
+#[cfg(test)]
+impl<G: Geometry> Stepper<G::Chart> for DenseOutput<'_, G> {
+    fn solver_created(&mut self, momentum: &FourVector<G::Chart>) {
+        self.solver = Some(Rc::from(self.geometry.get_geodesic_solver(momentum)));
+    }
+
+    fn advance(
+        &mut self,
+        y: &EquationOfMotionState,
+        t: f64,
+        h: f64,
+        epsilon: f64,
+        solver: &dyn GeodesicSolver<Chart = G::Chart>,
+        step: usize,
+    ) -> Result<(EquationOfMotionState, f64, f64), RaytracerError> {
+        let (output, h_next) = rkf45_with_dense_output(y, t, h, epsilon, solver)?;
+        let (y_new, h_taken) = (*output.end_state(), output.step_size());
+        let decoder = Rc::clone(self.solver.as_ref().expect("solver_created comes first"));
+        self.segments.push(DenseRaySegment::new(output, decoder, step));
+        Ok((y_new, h_taken, h_next))
+    }
+}
+
 impl<G: Geometry> Integrator<'_, G> {
     pub fn integrate(
         &self,
         ray: &Ray<G::Chart>,
     ) -> Result<(IntegratedRay<G::Chart>, Option<StopReason>), RaytracerError> {
-        self.integrate_impl(ray, false)
+        self.integrate_with(ray, &mut Plain)
     }
 
-    /// Integrate while retaining a cubic Hermite curve for every accepted step.
-    #[allow(dead_code)] // Opt-in API for curved-surface intersection consumers.
+    /// Integrate while keeping a cubic Hermite curve for every accepted step: segment `i`
+    /// covers `steps[i]` to `steps[i + 1]` and decodes its states in the chart it was
+    /// integrated in. A reference for tests of what happens between steps.
+    #[cfg(test)]
     pub fn integrate_with_dense_output(
         &self,
         ray: &Ray<G::Chart>,
-    ) -> Result<(IntegratedRay<G::Chart>, Option<StopReason>), RaytracerError> {
-        self.integrate_impl(ray, true)
+    ) -> Result<
+        (
+            IntegratedRay<G::Chart>,
+            Vec<DenseRaySegment<G::Chart>>,
+            Option<StopReason>,
+        ),
+        RaytracerError,
+    > {
+        let mut dense = DenseOutput {
+            geometry: self.geometry,
+            solver: None,
+            segments: Vec::new(),
+        };
+        let (ray, stop) = self.integrate_with(ray, &mut dense)?;
+        debug_assert_eq!(dense.segments.len(), ray.steps.len().saturating_sub(1));
+        Ok((ray, dense.segments, stop))
     }
 
-    fn integrate_impl(
+    fn integrate_with(
         &self,
         ray: &Ray<G::Chart>,
-        capture_dense: bool,
+        stepper: &mut impl Stepper<G::Chart>,
     ) -> Result<(IntegratedRay<G::Chart>, Option<StopReason>), RaytracerError> {
         let mut t = 0.0;
-        let mut geodesic_solver: Arc<dyn GeodesicSolver<Chart = G::Chart>> =
-            Arc::from(self.geometry.get_geodesic_solver(&ray.momentum));
+        let mut geodesic_solver = self.geometry.get_geodesic_solver(&ray.momentum);
+        stepper.solver_created(&ray.momentum);
         // Assume ray has been created in the "best" chart.
         let mut y = geodesic_solver.create_initial_state(&ray.momentum);
 
@@ -166,36 +254,18 @@ impl<G: Geometry> Integrator<'_, G> {
         #[cfg(debug_assertions)]
         let mut max_constant_drifts = vec![0.0f64; initial_constants.as_slice().len()];
 
-        let mut dense_segments = Vec::new();
         let mut h = self.integration_configuration.step_size;
         let mut previous_chart = initial_chart;
         for i in 1..self.integration_configuration.max_steps {
             let last_y = y;
-            let (y_new, h_taken, h_next) = if capture_dense {
-                let (output, h_next) = rkf45_with_dense_output(
-                    &y,
-                    t,
-                    h,
-                    self.integration_configuration.epsilon,
-                    &*geodesic_solver,
-                )?;
-                let y_new = *output.end_state();
-                let h_taken = output.step_size();
-                dense_segments.push(DenseRaySegment::new(
-                    output,
-                    Arc::clone(&geodesic_solver),
-                    i - 1,
-                ));
-                (y_new, h_taken, h_next)
-            } else {
-                rkf45(
-                    &y,
-                    t,
-                    h,
-                    self.integration_configuration.epsilon,
-                    &*geodesic_solver,
-                )?
-            };
+            let (y_new, h_taken, h_next) = stepper.advance(
+                &y,
+                t,
+                h,
+                self.integration_configuration.epsilon,
+                &*geodesic_solver,
+                i - 1,
+            )?;
             y = y_new;
             // Advance the solver parameter by the step actually taken, and carry
             // the controller's suggestion into the next iteration.
@@ -211,7 +281,8 @@ impl<G: Geometry> Integrator<'_, G> {
                 let p_new_chart =
                     previous_chart.transition_four_vector(&p_previous_chart, new_chart);
 
-                geodesic_solver = Arc::from(self.geometry.get_geodesic_solver(&p_new_chart));
+                geodesic_solver = self.geometry.get_geodesic_solver(&p_new_chart);
+                stepper.solver_created(&p_new_chart);
                 y = geodesic_solver.create_initial_state(&p_new_chart);
 
                 (x_new_chart, p_new_chart)
@@ -264,7 +335,7 @@ impl<G: Geometry> Integrator<'_, G> {
                         &max_constant_drifts,
                     );
                     return Ok((
-                        IntegratedRay::with_dense_output(result, dense_segments),
+                        IntegratedRay::new(result),
                         Some(r),
                     ));
                 }
@@ -281,7 +352,7 @@ impl<G: Geometry> Integrator<'_, G> {
         );
 
         Ok((
-            IntegratedRay::with_dense_output(result, dense_segments),
+            IntegratedRay::new(result),
             None,
         ))
     }
@@ -455,18 +526,17 @@ mod tests {
             IntegrationConfiguration::new(8, 100.0, 0.2, 1e-10),
         );
         let (ordinary, ordinary_stop) = integrator.integrate(&ray).unwrap();
-        let (dense, dense_stop) = integrator.integrate_with_dense_output(&ray).unwrap();
-        assert!(ordinary.dense_segments().is_empty());
+        let (dense, segments, dense_stop) = integrator.integrate_with_dense_output(&ray).unwrap();
         assert_eq!(ordinary_stop, dense_stop);
         assert_eq!(ordinary.len(), dense.len());
-        assert_eq!(dense.dense_segments().len(), dense.len() - 1);
+        assert_eq!(segments.len(), dense.len() - 1);
         for (a, b) in ordinary.steps.iter().zip(&dense.steps) {
             assert_eq!(a.x, b.x);
             assert_eq!(a.p, b.p);
             assert_eq!(a.t, b.t);
             assert_eq!(a.step, b.step);
         }
-        for (i, segment) in dense.dense_segments().iter().enumerate() {
+        for (i, segment) in segments.iter().enumerate() {
             for fraction in [0.0, 0.3, 0.5, 1.0] {
                 let sample = segment.sample(fraction).unwrap();
                 let expected = position.vector + sample.t * momentum.vector;
@@ -494,7 +564,7 @@ mod tests {
             &geometry,
             IntegrationConfiguration::new(64, 100.0, 0.05, 1e-10),
         );
-        let (dense, _) = integrator.integrate_with_dense_output(&ray).unwrap();
+        let (dense, segments, _) = integrator.integrate_with_dense_output(&ray).unwrap();
         let initial = Vector4::new(
             (1.0 - u * u) / (1.0 + u * u),
             2.0 * u / (1.0 + u * u),
@@ -503,7 +573,7 @@ mod tests {
         );
         let tangent = Vector4::new(-initial[1], initial[0], 0.0, 0.0);
         let mut switches = 0;
-        for (i, segment) in dense.dense_segments().iter().enumerate() {
+        for (i, segment) in segments.iter().enumerate() {
             let a = &dense.steps[i];
             let b = &dense.steps[i + 1];
             if a.x.chart != b.x.chart {
@@ -548,9 +618,9 @@ mod tests {
             &geometry,
             IntegrationConfiguration::new(8, 100.0, 0.001, 1e-10),
         );
-        let (dense, _) = integrator.integrate_with_dense_output(&ray).unwrap();
-        assert!(!dense.dense_segments().is_empty());
-        for segment in dense.dense_segments() {
+        let (_, segments, _) = integrator.integrate_with_dense_output(&ray).unwrap();
+        assert!(!segments.is_empty());
+        for segment in &segments {
             for fraction in [0.0, 0.37, 1.0] {
                 let sample = segment.sample(fraction).unwrap();
                 let expected_r = 10.0 / (1.0 - 10.0 * sample.t);

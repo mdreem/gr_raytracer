@@ -12,7 +12,7 @@ use crate::rendering::integration::integrator::Step;
 use crate::rendering::integration::state::get_position;
 use nalgebra::allocator::Allocator;
 use nalgebra::{Const, DefaultAllocator, Dim, OVector};
-use std::sync::Arc;
+use std::rc::Rc;
 
 /// Endpoint states and ODE derivatives for a single accepted step.
 ///
@@ -117,14 +117,14 @@ where
 /// even after the integrator switches to a different chart and solver.
 pub struct DenseRaySegment<C: CartesianConvertible> {
     output: HermiteDenseOutput<Const<8>>,
-    solver: Arc<dyn GeodesicSolver<Chart = C>>,
+    solver: Rc<dyn GeodesicSolver<Chart = C>>,
     step: usize,
 }
 
 impl<C: CartesianConvertible> DenseRaySegment<C> {
     pub(crate) fn new(
         output: HermiteDenseOutput<Const<8>>,
-        solver: Arc<dyn GeodesicSolver<Chart = C>>,
+        solver: Rc<dyn GeodesicSolver<Chart = C>>,
         step: usize,
     ) -> Self {
         Self {

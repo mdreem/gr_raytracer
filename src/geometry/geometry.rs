@@ -14,8 +14,7 @@ use crate::rendering::light::temperature::TemperatureComputer;
 use nalgebra::{Const, Matrix4};
 use std::io::Write;
 
-/// Immutable per-ray solver; dense segments share it to decode interpolated states.
-pub trait GeodesicSolver: OdeFunction<Const<8>> + Send + Sync {
+pub trait GeodesicSolver: OdeFunction<Const<8>> {
     type Chart: Chart;
     fn chart(&self) -> Self::Chart;
     fn geodesic(&self, t: f64, y: &EquationOfMotionState) -> EquationOfMotionState;

@@ -1,4 +1,5 @@
 use crate::rendering::error::RaytracerError;
+#[cfg(test)]
 use crate::rendering::integration::dense_output::HermiteDenseOutput;
 use crate::rendering::integration::integrator::IntegrationError;
 use nalgebra::OVector;
@@ -151,12 +152,13 @@ where
     Ok((end, h_taken, h_next))
 }
 
-/// Advance one accepted RKF45 step and retain a cubic Hermite interpolant.
+/// Advance one accepted RKF45 step and retain a cubic Hermite interpolant (for tests).
 ///
 /// Returns `(dense_output, h_next)`. The output's step size is the step actually
 /// accepted, including adaptive retries. Reuses the first RK derivative and
 /// evaluates the ODE once more at the accepted endpoint. Interior accuracy is
 /// cubic Hermite accuracy, not a certified RK error bound.
+#[cfg(test)]
 pub fn rkf45_with_dense_output<D: Dim>(
     y: &OVector<f64, D>,
     t: f64,
@@ -175,13 +177,17 @@ where
     ))
 }
 
+/// An accepted step: the new state, the step taken, the next step suggested and the derivative
+/// at the start.
+type Accepted<D> = (OVector<f64, D>, f64, f64, OVector<f64, D>);
+
 fn rkf45_accepted<D: Dim>(
     y: &OVector<f64, D>,
     t: f64,
     h: f64,
     epsilon: f64,
     f: &dyn OdeFunction<D>,
-) -> Result<(OVector<f64, D>, f64, f64, OVector<f64, D>), RaytracerError>
+) -> Result<Accepted<D>, RaytracerError>
 where
     DefaultAllocator: Allocator<D>,
 {
