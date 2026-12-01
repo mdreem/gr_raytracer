@@ -725,10 +725,22 @@ def planet_texture(path, width=1024):
 # renderer samples textures bilinearly without mipmaps, so detail much finer than a pixel at the
 # distance it is seen from shows as noise and is kept faint.
 HAIR_REACH = np.radians(162)  # the rim of the hair map, from the back of the head
-SKIN_TOP, SKIN_SPAN = -0.12, 1.87  # skin v: metres below the camera point
-SHIRT_SPAN, SHIRT_ROUND = 0.54, 0.94  # shirt: height, girth
-TROUSERS_SPAN, TROUSERS_ROUND = 0.92, 0.32  # trousers: length, girth of a leg
-SHOE_LENGTH, SHOE_HEIGHT = 0.27, 0.11
+# Charts and shapes, as in character.py (heights there are above the soles, Blender's z; the
+# camera point is at CAMERA_POINT in its frame, x to the figure's left, y back, z up).
+CAMERA_POINT = (0.0, -0.128, 1.629)
+SKIN_TOP, SKIN_HEAD_SPAN, SKIN_HEAD_V = -0.12, 0.37, 0.5  # head and neck: metres below the camera
+WRIST_BELOW_CAMERA = 1.629 - 0.862
+SHIRT_TOP, SHIRT_SPAN = 1.49, 0.62
+SHIRT_TORSO_V, SHIRT_SLEEVE_V, SHIRT_LINING_V = 0.66, 0.68, 0.95
+SHIRT_SLEEVE_SPAN, SLEEVE_CAP, SLEEVE_LENGTH, SLEEVE_TILT = 0.27, 0.04, 0.19, 0.018
+SHIRT_HEM, COLLAR_Z, COLLAR_DROP = 0.885, 1.466, 0.012
+ARMHOLE_POINT = np.array([0.160, 0.0, 1.40])
+ARMHOLE_NORMAL = np.array([1.0, 0.0, -0.32]) / np.hypot(1.0, 0.32)
+SLEEVE_ORIGIN = np.array([0.168, 0.012, 1.388])  # the shoulder joint; the upper arm to the elbow
+SLEEVE_AXIS = np.array([0.058, 0.022, -0.288]) / np.linalg.norm([0.058, 0.022, -0.288])
+TROUSERS_TOP, TROUSERS_SPAN, TROUSERS_LINING_V, TROUSERS_ROUND = 1.03, 1.0, 0.95, 0.42
+HEM_FRONT, HEM_BACK = 0.075, 0.038
+SHOE_UPPER_V = 0.14
 HEAD_CENTRE_BELOW_CAMERA = 0.002
 HEAD_AXES = np.array([0.079, 0.099, 0.118])
 # How far from the back of the head the hair reaches (degrees) against the angle from up, as
@@ -782,36 +794,69 @@ def noise(shape, seed, falloff):
     return (field - field.mean()) / field.std()
 
 
-def bake(part, size, outer, light):
+def load_obj_extra(path):
+    """load_obj with the bake key and ambient occlusion character.py writes after each texture
+    coordinate (key 0, occlusion 1 where missing), and the marks in its comments: (name,
+    centre, axis, normal, length, width) in the renderer's frame."""
+    keys, ao, marks = [], [], []
+    with open(path) as source:
+        for line in source:
+            fields = line.split()
+            if not fields:
+                continue
+            if fields[0] == "vt":
+                keys.append(float(fields[3]) if len(fields) > 3 else 0.0)
+                ao.append(float(fields[4]) if len(fields) > 4 else 1.0)
+            elif fields[:2] == ["#", "mark"]:
+                values = [float(x) for x in fields[3:]]
+                marks.append((fields[2], np.array(values[0:3]), np.array(values[3:6]),
+                              np.array(values[6:9]), values[9], values[10]))
+    vertices, uvs, faces = load_obj(path)
+    return vertices, uvs, faces, np.array(keys), np.array(ao), marks
+
+
+def bake(part, size, light, outer=None, occlusion=0.0):
     """Soft light painted into a part's texture, since the renderer shows the textures as they
-    are: each texel takes the outermost surface that maps to it (`outer` of the points), its
-    smoothly interpolated normal, a light mostly from above (`light`, weights of the normal's
-    components up, forward and out from the centre) and a cavity term that darkens hollows
-    (the eye sockets, under the nose and the lips, the hair's edge) and lifts ridges a little. Texels no
-    triangle covers stay at 1."""
-    vertices, uvs, faces = load_obj(os.path.join(CHARACTER, f"{part}.obj"))
+    are. Each texel takes the outermost surface that maps to it (the largest bake key written
+    with the texture coordinates, or `outer` of the points), its smoothly interpolated normal,
+    a light mostly from above (`light`: weights of the normal's components up and forward, a
+    function of the points, normals and texture coordinates and its weight, and the weight of a
+    cavity term that darkens hollows such as the eye sockets, under the nose and the lips and
+    the hair's edge, and lifts ridges a little), and the ambient occlusion character.py
+    computed, darkening by `occlusion` where it is enclosed (under the arms, between the
+    fingers and the legs, under the shirt's hem and the collar). Returns the shade (1 where no
+    triangle covers a texel), and the texels' points and normals (NaN where none)."""
+    vertices, uvs, faces, keys, ao, _ = load_obj_extra(os.path.join(CHARACTER, f"{part}.obj"))
     e1 = vertices[faces[:, 1]] - vertices[faces[:, 0]]
     e2 = vertices[faces[:, 2]] - vertices[faces[:, 0]]
     face_normals = np.cross(e1, e2)
-    normals = np.zeros_like(vertices)
+    # Vertices at the same place (copies along the texture's seams) share their normal.
+    _, same = np.unique(np.round(vertices, 7), axis=0, return_inverse=True)
+    same = same.ravel()
+    shared = np.zeros((same.max() + 1, 3))
     for k in range(3):
-        np.add.at(normals, faces[:, k], face_normals)
-    normals = normalise(normals + 1e-30)
+        np.add.at(shared, same[faces[:, k]], face_normals)
+    normals = normalise(shared[same] + 1e-30)
     # Cavities: how far each vertex stands out of its mesh smoothed over a few millimetres.
     neighbours = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
-    neighbours = np.concatenate([neighbours, neighbours[:, ::-1]])
-    count = np.bincount(neighbours[:, 0], minlength=len(vertices))[:, None]
-    smooth = vertices.copy()
+    neighbours = same[np.concatenate([neighbours, neighbours[:, ::-1]])]
+    count = np.bincount(neighbours[:, 0], minlength=len(shared))[:, None]
+    places = np.zeros((len(shared), 3))
+    places[same] = vertices
+    smooth = places.copy()
     for _ in range(12):
-        total = np.zeros_like(vertices)
+        total = np.zeros_like(places)
         np.add.at(total, neighbours[:, 0], smooth[neighbours[:, 1]])
         smooth = np.where(count > 0, total / np.maximum(count, 1), smooth)
-    cavity = np.clip(((vertices - smooth) * normals).sum(axis=1) / 0.0015, -1, 0.25)
+    cavity = np.clip(((places - smooth)[same] * normals).sum(axis=1) / 0.0015, -1, 0.25)
     up, forward = -normals[:, 1], normals[:, 2]
-    out = light[2](vertices, normals)
+    out = light[2](vertices, normals, uvs)
     level = 1 + light[0] * up + light[1] * forward + light[3] * out + light[4] * cavity
-    key = outer(vertices)
+    level = level * (1 - occlusion * (1 - ao))
+    key = outer(vertices) if outer else keys
     shade = np.ones((size, size))
+    position = np.full((size, size, 3), np.nan)
+    normal = np.full((size, size, 3), np.nan)
     depth = np.full((size, size), -np.inf)
     texel = uvs * size - 0.5
     for f in faces:
@@ -831,19 +876,31 @@ def bake(part, size, outer, light):
         if not inside.any():
             continue
         b = np.stack([b0[inside], b1[inside], b2[inside]], axis=-1)
-        px, py = xs[inside] % size, ys[inside]
+        px, py = np.clip(xs[inside], 0, None) % size, ys[inside]
         k = b @ key[f]
         nearer = k > depth[py, px]
-        px, py, k = px[nearer], py[nearer], k[nearer]
+        px, py, k, b = px[nearer], py[nearer], k[nearer], b[nearer]
         depth[py, px] = k
-        shade[py, px] = b[nearer] @ level[f]
-    return shade
+        shade[py, px] = b @ level[f]
+        position[py, px] = b @ vertices[f]
+        normal[py, px] = b @ normals[f]
+    return shade, position, normalise(normal)
 
 
-def head_light(vertices, normals):
-    """The normal's component out from the head's vertical axis."""
+def head_light(vertices, normals, uvs):
+    """The normal's component out from the head's vertical axis, on the head and neck."""
     radial = vertices * np.array([1.0, 0.0, 1.0]) - np.array([0.0, 0.0, HEAD_CENTRE_Z])
-    return (normalise(radial + 1e-12) * normals).sum(axis=1)
+    return (normalise(radial + 1e-12) * normals).sum(axis=1) * (uvs[:, 1] < SKIN_HEAD_V)
+
+
+def no_light(vertices, normals, uvs):
+    return 0.0
+
+
+def figure_point(p):
+    """Points of the renderer's frame in Blender's (x to the figure's left, y back, z up from the
+    soles), as character.py builds the body."""
+    return np.stack([-p[..., 0], -p[..., 2] + CAMERA_POINT[1], CAMERA_POINT[2] - p[..., 1]], axis=-1)
 
 
 # The head's centre in the character's frame: behind the camera point (forward is +z).
@@ -950,20 +1007,22 @@ def hair_texture(path, size=2048):
     sheen = (band * (0.3 + 0.7 * np.clip(glints, 0, 1)) * smoothstep(-1.0, 0.5, locks))[..., None]
     rgb = rgb * (1 + 0.25 * sheen) + 26 * sheen
     centre = np.array([0.0, HEAD_CENTRE_BELOW_CAMERA, HEAD_CENTRE_Z])
-    light = bake("hair", size, lambda p: np.linalg.norm(p - centre, axis=1),
-                 (0.16, 0.0, lambda p, n: 0.0, 0.0, 0.10))
+    light, _, _ = bake("hair", size, (0.16, 0.0, no_light, 0.0, 0.10),
+                       outer=lambda p: np.linalg.norm(p - centre, axis=1))
     save(path, rgb * light[..., None])
 
 
 def skin_texture(path, size=2048):
-    """Skin in the character's cylindrical layout around the head's axis: u around it from the
-    back (the face at u = 0.5), v down over SKIN_SPAN from SKIN_TOP below the camera point. Head,
-    neck, arms and hands share it: an even tone with faint mottling and pores, warmer cheeks,
-    nose and ears, lips and brows, a soft shadow along the hairline, and light from above with
-    the hollows of the face darker (bake)."""
+    """Skin, in two charts (character.py): the head and neck above SKIN_HEAD_V, cylindrical
+    around the head's axis (the face at u = 0.5), v down over SKIN_HEAD_SPAN from SKIN_TOP below
+    the camera point; both arms below, u around each arm's axis, v along it. An even tone with
+    faint mottling and pores; on the face warmer cheeks, nose and ears, lips and brows and a
+    soft shadow along the hairline; on the hands pinker palms and knuckles and nails with pale
+    free edges (marked in skin.obj); light from above, the face's hollows and ambient occlusion
+    darker (bake)."""
     u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
     shape = (size, size)
-    height = SKIN_TOP + v * SKIN_SPAN  # metres below the camera point
+    height = SKIN_TOP + v / SKIN_HEAD_V * SKIN_HEAD_SPAN  # metres below the camera point
     rgb = np.array([226, 180, 150]) * np.ones(shape)[..., None]
     rgb *= (1 + 0.025 * noise(shape, 5, 1.6) + 0.012 * noise(shape, 6, 0.6))[..., None]
     def patch(cu, ch, wu, wh):
@@ -1006,9 +1065,40 @@ def skin_texture(path, size=2048):
     edge = beta - hairline(gamma)
     shadow = np.exp(-((edge + 0.01) / 0.02) ** 2) * (np.abs(up) < 1)
     blend(0.25 * shadow[..., None], (150, 100, 80))
-    light = bake("skin", size, lambda p: np.hypot(p[:, 0], p[:, 2] - HEAD_CENTRE_Z),
-                 (0.16, 0.04, head_light, 0.12, 0.2)) / 1.1
-    save(path, rgb * light[..., None])
+    light, position, normal = bake("skin", size, (0.16, 0.04, head_light, 0.12, 0.2),
+                                   occlusion=0.55)
+    # The hands: the back of the hand faces the nails' way; palms and the fingers' undersides
+    # lighter and pinker, knuckles a little red, the nails pink with pale free edges.
+    _, _, _, _, _, marks = load_obj_extra(os.path.join(CHARACTER, "skin.obj"))
+    arm = (v >= SKIN_HEAD_V) & np.isfinite(position[..., 0])
+    p = np.where(arm[..., None], position, 0.0)
+    n = np.where(arm[..., None], normal, 0.0)
+    nails = [m for m in marks if m[0] == "nail"]
+    hand = arm & (p[..., 1] > WRIST_BELOW_CAMERA + 0.01)
+    for sign in (-1, 1):
+        mine = [m for m in nails if np.sign(m[1][0]) == sign]
+        backs = normalise(np.mean([m[3] for m in mine], axis=0))
+        palm = hand & (np.sign(p[..., 0]) == sign) & ((n @ backs) < -0.3)
+        blend((0.3 * smoothstep(-0.3, -0.7, n @ backs) * palm)[..., None], (238, 182, 162))
+    for name, centre, axis, facing, length, width in marks:
+        d = p - centre
+        s, t = d @ axis, d @ normalise(np.cross(facing, axis))
+        h = d @ facing
+        near = arm & (np.abs(h) < 0.005)
+        if name == "knuckle":
+            weight = np.exp(-(s / length) ** 2 - (t / (0.5 * width)) ** 2) * near
+            blend((0.22 * weight)[..., None], (206, 132, 116))
+            continue
+        # A rounded rectangle along the finger, facing out of its back.
+        r = (np.abs(2 * s / length) ** 4 + np.abs(2 * t / width) ** 4) ** 0.25
+        weight = smoothstep(1.0, 0.85, r) * near * smoothstep(0.1, 0.4, n @ facing)
+        tip = smoothstep(0.25, 0.5, s / length)
+        colour = (np.array([226, 168, 158]) * (1 - tip)[..., None]
+                  + np.array([246, 230, 216]) * tip[..., None])
+        rim = np.exp(-((r - 0.97) / 0.06) ** 2) * near
+        rgb = rgb * (1 - weight[..., None]) + colour * weight[..., None]
+        blend((0.25 * rim)[..., None], (170, 110, 96))
+    save(path, rgb * light[..., None] / 1.1)
 
 
 def eyes_texture(path, size=512):
@@ -1040,41 +1130,82 @@ def eyes_texture(path, size=512):
     save(path, rgb * (1 - highlight[..., None]) + 245 * highlight[..., None])
 
 
+def shirt_stripes(distance, period=0.0385):
+    """1 on the cream stripes, 0 on the red, softened over a millimetre."""
+    phase = (distance / period) % 1.0
+    return smoothstep(0.52, 0.54, phase) * smoothstep(1.0, 0.98, phase)
+
+
 def shirt_texture(path, size=1024):
-    """A striped knit shirt in the body's cylindrical layout (u around the body from the back,
-    v down over SHIRT_SPAN): red and cream horizontal stripes, a fine rib knit (wales 6 mm apart,
-    courses 5 mm), slight shading, side seams with stitching, a ribbed collar band and a folded
-    hem."""
+    """A striped knit T-shirt in character.py's charts: the torso (u around the body from
+    behind, v down from SHIRT_TOP), the sleeves (u around each sleeve from behind by the
+    outside, v down its length) and the insides of the hems and collar. Red and cream stripes
+    of 3.9 cm, round the body and round each sleeve from its hem; a fine knit; a ribbed crew
+    collar band, folded hems with a row of stitching, side seams, shoulder and armhole seams;
+    light from above, the folds and ambient occlusion baked in."""
     u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
     shape = (size, size)
-    x, y = u * SHIRT_ROUND, v * SHIRT_SPAN  # metres
-    stripe = (np.floor(v * 14 + 0.02 * np.sin(2 * np.pi * u * 3)) % 2)[..., None]
-    rgb = np.array([194, 40, 42]) * (1 - stripe) + np.array([236, 226, 204]) * stripe
-    knit = 0.5 + 0.5 * np.cos(2 * np.pi * x / 0.006) * (0.7 + 0.3 * np.cos(2 * np.pi * y / 0.005))
+    phi = 2 * np.pi * u
+    torso = v < SHIRT_TORSO_V
+    sleeve = (v >= SHIRT_SLEEVE_V) & (v < SHIRT_LINING_V)
+    z = SHIRT_TOP - v / SHIRT_TORSO_V * SHIRT_SPAN  # torso: height above the soles
+    s = (v - SHIRT_SLEEVE_V) / (SHIRT_LINING_V - 0.01 - SHIRT_SLEEVE_V) * SHIRT_SLEEVE_SPAN - SLEEVE_CAP
+    to_hem = SLEEVE_LENGTH + SLEEVE_TILT * (0.5 + 0.5 * np.sin(phi)) - s
+    cream = np.where(torso, shirt_stripes(SHIRT_TOP - z), shirt_stripes(to_hem + 0.0385 * 0.47))
+    red, white = np.array([194, 40, 42]), np.array([236, 226, 204])
+    rgb = red * (1 - cream[..., None]) + white * cream[..., None]
+    # Knit: wales 6 mm apart round the body or the sleeve, courses 5 mm down it.
+    girth = np.where(torso, 0.95, 0.38)
+    along = np.where(torso, SHIRT_TOP - z, s)
+    knit = 0.5 + 0.5 * np.cos(2 * np.pi * u * girth / 0.006) * (0.7 + 0.3 * np.cos(2 * np.pi * along / 0.005))
     rgb *= (0.95 + 0.07 * knit + 0.03 * noise(shape, 31, 2.0))[..., None]
-    # Side seams, with stitches every 4 mm beside them.
+    # Folded hems, 2.2 cm, with their stitching; on the sleeves over the stripes' run.
+    hem = np.where(torso, z - SHIRT_HEM, np.where(sleeve, to_hem, 1.0))
+    rgb *= (1 - 0.1 * smoothstep(0.024, 0.021, hem))[..., None]
+    stitch = np.exp(-(((hem - 0.019) / 0.0008) ** 2)) * (np.sin(2 * np.pi * u * girth / 0.004) > 0)
+    rgb *= (1 - 0.25 * stitch)[..., None]
+    # The ribbed collar band, 1.6 cm, red.
+    collar = torso & (z > COLLAR_Z + COLLAR_DROP * np.cos(phi) - 0.016)
+    rib = 0.88 + 0.12 * np.cos(2 * np.pi * u * 0.45 / 0.003)
+    rgb = np.where(collar[..., None], red * 0.92 * rib[..., None], rgb)
+    edge = torso & (np.abs(z - (COLLAR_Z + COLLAR_DROP * np.cos(phi) - 0.016)) < 0.0012)
+    rgb = np.where(edge[..., None], rgb * 0.8, rgb)
+    # Side seams.
     for seam in (0.25, 0.75):
-        d = np.abs(u - seam) * SHIRT_ROUND
-        rgb *= (1 - 0.3 * np.exp(-((d / 0.0012) ** 2)))[..., None]
-        stitch = np.exp(-(((d - 0.004) / 0.0008) ** 2)) * (np.sin(2 * np.pi * y / 0.004) > 0)
-        rgb *= (1 - 0.15 * stitch)[..., None]
-    # Collar band (2 cm, ribbed) and the folded hem (2.5 cm) with its stitching.
-    collar = y < 0.02
-    rib = 0.5 + 0.5 * np.cos(2 * np.pi * x / 0.003)
-    rgb = np.where(collar[..., None], rgb * (0.9 + 0.1 * rib)[..., None], rgb)
-    hem = SHIRT_SPAN - y
-    rgb *= (1 - 0.12 * smoothstep(0.026, 0.024, hem))[..., None]
-    rgb *= (1 - 0.2 * np.exp(-(((hem - 0.02) / 0.0008) ** 2)) * (np.sin(2 * np.pi * x / 0.004) > 0))[..., None]
-    save(path, rgb)
+        d = np.abs(u - seam) * 0.95
+        line = torso * np.exp(-((d / 0.0012) ** 2))
+        rgb *= (1 - 0.3 * line)[..., None]
+    light, position, normal = bake("shirt", size, (0.22, 0.06, no_light, 0.0, 0.25), occlusion=0.6)
+    # Armhole and shoulder seams, at the points where they run.
+    q = figure_point(np.nan_to_num(position))
+    q[..., 0] = np.abs(q[..., 0])
+    covered = np.isfinite(position[..., 0])
+    r = q - SLEEVE_ORIGIN
+    r = r - np.einsum("...i,i->...", r, SLEEVE_AXIS)[..., None] * SLEEVE_AXIS
+    armhole = (np.abs((q - ARMHOLE_POINT) @ ARMHOLE_NORMAL) + 1.0 * (q[..., 2] < 1.17)
+               + 1.0 * (np.linalg.norm(r, axis=-1) > 0.075))
+    shoulder = np.abs(q[..., 1] - 0.012) + 1.0 * (q[..., 2] < 1.40) + 1.0 * (q[..., 0] < 0.075)
+    for d in (armhole, shoulder):
+        line = covered * np.exp(-((d / 0.0013) ** 2))
+        rgb *= (1 - 0.35 * line)[..., None]
+        dots = covered * np.exp(-(((d - 0.004) / 0.0007) ** 2)) * (np.sin(2 * np.pi * (q[..., 2] + q[..., 0]) / 0.004) > 0)
+        rgb *= (1 - 0.2 * dots)[..., None]
+    lining = v >= SHIRT_LINING_V
+    rgb = np.where(lining[..., None], (0.6 * red + 0.4 * white) * 0.7, rgb)
+    save(path, rgb * light[..., None])
 
 
 def trousers_texture(path, size=1024):
-    """Navy twill in each leg's cylindrical layout (u around the leg from the back, v down over
-    TROUSERS_SPAN): diagonal wales 8 mm apart (finer ones would flicker at full length), slight fading and shading, inside and outside
-    seams with stitching, and a hem."""
+    """Navy twill trousers in character.py's chart: each leg u around it from behind by the
+    outside, v down from TROUSERS_TOP; the hems' insides in a band below. Diagonal wales 8 mm
+    apart (finer ones would flicker at full length), slight fading, outside and inside seams with
+    topstitching, a pressed crease down the front, the hem's turn-up, patch pockets behind;
+    light from above, the knee's folds, the break and ambient occlusion baked in."""
     u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
     shape = (size, size)
-    x, y = u * TROUSERS_ROUND, v * TROUSERS_SPAN
+    leg = v < TROUSERS_LINING_V
+    z = TROUSERS_TOP - v / (TROUSERS_LINING_V - 0.01) * TROUSERS_SPAN
+    x, y = u * TROUSERS_ROUND, TROUSERS_TOP - z
     twill = np.sin(2 * np.pi * (x + y) / 0.008)
     fade = noise(shape, 41, 2.2)
     rgb = np.array([40, 54, 92]) * (1 + 0.05 * twill + 0.06 * fade + 0.015 * noise(shape, 42, 1.0))[..., None]
@@ -1085,32 +1216,71 @@ def trousers_texture(path, size=1024):
         rgb *= (1 - 0.25 * np.exp(-((d / 0.0015) ** 2)))[..., None]
         stitch = np.exp(-(((d - 0.0035) / 0.0012) ** 2)) * (0.6 + 0.4 * np.sin(2 * np.pi * y / 0.006))
         rgb = rgb * (1 - 0.3 * stitch)[..., None] + np.array([150, 120, 60]) * 0.3 * stitch[..., None]
-    hem = TROUSERS_SPAN - y
-    rgb *= (1 - 0.15 * smoothstep(0.03, 0.028, hem))[..., None]
-    save(path, rgb)
+    # The pressed crease, a lighter line down the front from the hip.
+    crease = np.exp(-(((u - 0.5) * TROUSERS_ROUND / 0.0018) ** 2)) * smoothstep(0.9, 0.8, z)
+    rgb *= (1 + 0.12 * crease)[..., None]
+    phi = 2 * np.pi * u
+    hem = z - ((HEM_FRONT + HEM_BACK) / 2 - (HEM_FRONT - HEM_BACK) / 2 * np.cos(phi))
+    rgb *= (1 - 0.15 * smoothstep(0.03, 0.027, hem))[..., None]
+    light, position, normal = bake("trousers", size, (0.2, 0.06, no_light, 0.0, 0.25),
+                                   occlusion=0.6)
+    # Patch pockets on the seat: a rounded shield with double topstitching.
+    q = figure_point(np.nan_to_num(position))
+    behind = np.isfinite(position[..., 0]) & (q[..., 1] > 0.05)
+    px, pz = np.abs(q[..., 0]) - 0.078, q[..., 2] - 0.86
+    shield = np.maximum(np.abs(px) / 0.065, np.where(pz > 0, pz / 0.06, -pz / 0.07 + 0.25 * np.abs(px) / 0.065))
+    for r, k in ((1.0, 0.35), (0.93, 0.25)):
+        line = behind * np.exp(-(((shield - r) / 0.03) ** 2))
+        rgb = rgb * (1 - k * line)[..., None] + np.array([150, 120, 60]) * k * line[..., None]
+    lining = ~leg
+    rgb = np.where(lining[..., None], np.array([26, 32, 54]), rgb)
+    save(path, rgb * light[..., None])
 
 
 def shoes_texture(path, size=512):
-    """Brown leather shoes, u along the shoe from the heel to the toe, v up from the sole: a
-    rubber sole edge with a stitched welt, grained leather with a toe cap seam, and laces
-    crossing over the instep between eyelets."""
+    """Brown leather derby shoes in character.py's charts: the upper (u along the shoe from the
+    heel, v round from the welt to the top's midline) and the sole below (v its height). Grained
+    leather, a toe cap seam, the quarters' edge over the vamp, laces crossing between two rows
+    of eyelets, a heel counter, a stitched welt; a dark sole; light and occlusion baked in."""
     u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
     shape = (size, size)
-    x, y = u * SHOE_LENGTH, v * SHOE_HEIGHT  # metres; y up from the sole
-    rgb = np.array([96, 60, 36]) * (1 + 0.035 * noise(shape, 51, 1.2) + 0.08 * noise(shape, 52, 2.4))[..., None]
-    # Toe cap seam 6 cm behind the toe.
-    rgb *= (1 - 0.3 * np.exp(-(((SHOE_LENGTH - x - 0.06) / 0.0012) ** 2)) * (y > 0.012))[..., None]
-    # Laces over the instep: two strands crossing, between rows of eyelets.
-    instep = (x > 0.12) & (x < 0.19) & (y > 0.055)
-    period = 0.016
-    cross = np.minimum(np.abs(((x - y) / period) % 1 - 0.5), np.abs(((x + y) / period) % 1 - 0.5))
-    laces = instep & (cross < 0.2)
-    rgb = np.where(laces[..., None], np.array([196, 176, 140]), rgb)
-    # Sole: dark rubber 1.2 cm high, a lighter welt line with stitching just above.
-    rgb = np.where((y < 0.012)[..., None], np.array([42, 36, 32]) * (1 + 0.05 * noise(shape, 53, 1.0))[..., None], rgb)
-    welt = np.exp(-(((y - 0.013) / 0.0012) ** 2))
-    rgb = rgb * (1 - 0.5 * welt)[..., None] + np.array([150, 110, 70]) * 0.5 * welt[..., None]
-    save(path, rgb)
+    upper = v >= SHOE_UPPER_V
+    t = u  # along the shoe
+    w = (v - SHOE_UPPER_V) / (1 - SHOE_UPPER_V)  # 0 under the foot, 0.5 at the sides, 1 on top
+    side = np.clip((w - 0.25) / 0.75, 0, 1)  # 0 at the welt
+    rgb = np.array([104, 64, 38]) * (1 + 0.035 * noise(shape, 51, 1.2) + 0.08 * noise(shape, 52, 2.4))[..., None]
+    def seam(distance, strength=0.35, width=0.004):
+        nonlocal rgb
+        line = np.exp(-((distance / width) ** 2)) * upper
+        rgb *= (1 - strength * line)[..., None]
+    # Toe cap, the quarters' curved edge from the welt round to the laces, the heel counter.
+    seam(t - (0.80 - 0.05 * side ** 2), 0.35, 0.004)
+    seam(t - (0.40 + 0.10 * (1 - side) ** 1.5) + 0.5 * (w > 0.86), 0.4, 0.004)
+    seam(t - (0.16 + 0.04 * (1 - side)) + 0.5 * (w > 0.8), 0.3, 0.004)
+    # Laces over the instep between two rows of eyelets.
+    lace_area = upper & (t > 0.41) & (t < 0.62) & (w > 0.9)
+    period = 0.04
+    crossing = np.minimum(np.abs(((t + (1 - w) * 0.4) / period) % 1 - 0.5),
+                          np.abs(((t - (1 - w) * 0.4) / period) % 1 - 0.5))
+    laces = lace_area & (crossing < 0.16)
+    rgb = np.where(laces[..., None], np.array([206, 186, 150]) * (0.85 + 0.15 * np.cos(crossing / 0.16 * np.pi / 2))[..., None], rgb)
+    rgb = np.where((lace_area & ~laces)[..., None], rgb * 0.7, rgb)
+    eyelet = upper & (np.abs(w - 0.885) < 0.012) & (np.abs(((t - 0.41) / 0.04) % 1 - 0.5) < 0.14) & (t > 0.41) & (t < 0.63)
+    rgb = np.where(eyelet[..., None], np.array([40, 28, 20]), rgb)
+    light, position, _ = bake("shoes", size, (0.2, 0.05, no_light, 0.0, 0.2), occlusion=0.5)
+    # Welt: a lighter strip along the foot of the upper, just above the sole, with its stitches.
+    q = figure_point(np.nan_to_num(position))
+    sole_top = (0.014 + 0.010 * smoothstep(0.36, 0.26, t) + 0.010 * smoothstep(0.78, 1.0, t) ** 1.5)
+    above = q[..., 2] - sole_top
+    welt = upper & np.isfinite(position[..., 0]) & (above < 0.006)
+    rgb = np.where(welt[..., None], np.array([128, 88, 56]), rgb)
+    stitches = welt & (np.abs(above - 0.003) < 0.0012) & (np.sin(2 * np.pi * t * 0.27 / 0.004) > 0)
+    rgb = np.where(stitches[..., None], rgb * 0.65, rgb)
+    sole = ~upper
+    edge = sole & (v > SHOE_UPPER_V * 0.75)
+    rgb = np.where(sole[..., None], np.array([44, 34, 28]) * (1 + 0.05 * noise(shape, 53, 1.0))[..., None], rgb)
+    rgb = np.where(edge[..., None], np.array([70, 50, 36]), rgb)
+    save(path, rgb * light[..., None])
 
 
 def character_textures(directory):

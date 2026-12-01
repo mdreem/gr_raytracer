@@ -27,7 +27,7 @@ beaming_exponent = 0.0
 [geometry_type.FlatQuotient]
 kind = "ThreeTorus"
 size = 4.0
-centre = [0.0, 1.45592, 0.0]
+centre = [0.0, 1.45428, 0.0]
 
 [[objects]]
 
