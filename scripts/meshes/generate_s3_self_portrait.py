@@ -724,7 +724,7 @@ def planet_texture(path, width=1024):
 # full-length views show about 3.2 mm per pixel and the head close-ups about 0.45 mm; the
 # renderer samples textures bilinearly without mipmaps, so detail much finer than a pixel at the
 # distance it is seen from shows as noise and is kept faint.
-HAIR_REACH = np.radians(150)  # the rim of the hair map, from the back of the head
+HAIR_REACH = np.radians(162)  # the rim of the hair map, from the back of the head
 SKIN_TOP, SKIN_SPAN = -0.12, 1.87  # skin v: metres below the camera point
 SHIRT_SPAN, SHIRT_ROUND = 0.54, 0.94  # shirt: height, girth
 TROUSERS_SPAN, TROUSERS_ROUND = 0.92, 0.32  # trousers: length, girth of a leg
@@ -733,7 +733,7 @@ HEAD_CENTRE_BELOW_CAMERA = 0.006
 HEAD_AXES = np.array([0.076, 0.098, 0.118])
 # How far from the back of the head the hair reaches (degrees) against the angle from up, as
 # HAIRLINE in character.py.
-HAIRLINE = [(0, 148), (40, 139), (70, 118), (88, 90), (105, 74), (135, 64), (180, 61)]
+HAIRLINE = [(0, 157), (40, 147), (70, 124), (88, 94), (105, 76), (135, 64), (180, 61)]
 
 
 def smoothstep(edge0, edge1, x):
@@ -849,7 +849,7 @@ def skin_texture(path, size=2048):
         brow = np.clip(1.2 - (across**2 + ((height - arch) / 0.0035) ** 2), 0, 1)
         blend((brow * hairs)[..., None], (100, 48, 28))
     # The hairline's shadow: the point of the head at each texel, and its distance in angle
-    # from the hair's edge there.
+    # from the hair's edge there; it peaks under the hair, so only its tail shows at the edge.
     up = -(height - HEAD_CENTRE_BELOW_CAMERA) / HEAD_AXES[2]
     around = np.sqrt(np.clip(1 - up**2, 0, 1))
     phi = 2 * np.pi * u
@@ -857,7 +857,7 @@ def skin_texture(path, size=2048):
     beta = np.arccos(np.clip(back, -1, 1))
     gamma = np.arctan2(right, up)
     edge = beta - hairline(gamma)
-    shadow = np.exp(-((edge - 0.03) / 0.025) ** 2) * (np.abs(up) < 1)
+    shadow = np.exp(-((edge + 0.01) / 0.02) ** 2) * (np.abs(up) < 1)
     blend(0.25 * shadow[..., None], (150, 100, 80))
     save(path, rgb)
 

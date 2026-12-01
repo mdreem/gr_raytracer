@@ -49,7 +49,7 @@ EYE_SPACING = 0.032  # from the midline
 EYE_RADIUS = 0.0155
 NOSE_TIP = Vector((0.0, -0.118, 1.600))
 CAMERA_MARGIN = 0.01  # in front of the nose tip
-HAIR_REACH = math.radians(150)  # from the back of the head to the forehead hairline
+HAIR_REACH = math.radians(162)  # from the back of the head to the forehead hairline
 
 # Joints: (x, y, z) with the figure facing -Y; mirrored for the left side.
 SHOULDER = (0.185, 0.01, 1.44)
@@ -251,7 +251,7 @@ def eyes(head_object):
 
 # How far from the back of the head the hair reaches (degrees) against gamma (degrees from up,
 # either side): to the forehead on top, behind and above the ears at the sides, to the nape.
-HAIRLINE = [(0, 148), (40, 139), (70, 118), (88, 90), (105, 74), (135, 64), (180, 61)]
+HAIRLINE = [(0, 157), (40, 147), (70, 124), (88, 94), (105, 76), (135, 64), (180, 61)]
 
 
 def hairline(gamma):
