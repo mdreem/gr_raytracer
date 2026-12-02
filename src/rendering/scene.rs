@@ -99,6 +99,9 @@ pub struct Scene<'a, G: Geometry> {
     /// Blackbody colour LUT for re-tinting stars at their redshifted
     /// temperature `g * T` in the gather. Present iff a star catalogue is.
     pub star_blackbody: Option<BlackBodyMapper>,
+    /// In a quotient space, the factor by which a hit's light is dimmed for each wall of the
+    /// fundamental domain the ray crossed to reach it; 1 leaves every copy as bright.
+    pub wrap_fade: f64,
 }
 
 fn compute_accumulated_angular_distance<C: CartesianConvertible>(steps: &[Step<C>]) -> f64 {
@@ -149,6 +152,7 @@ impl<'a, G: Geometry> Scene<'a, G> {
             curved_star_membership: false,
             star_magnification_cap: f64::INFINITY,
             star_blackbody: None,
+            wrap_fade: 1.0,
         }
     }
 
@@ -225,19 +229,26 @@ impl<'a, G: Geometry> Scene<'a, G> {
 
         let mut object_opacity = 0.0;
         let mut intersections = Vec::new();
+        let mut walls_crossed = 0;
         for (window_index, step_window) in steps.steps.windows(2).enumerate() {
             let last_step = &step_window[0];
             let step = &step_window[1];
 
             let remaining_steps = &steps.steps[window_index..];
-            for intersection_color in
+            for (intersection_color, walls) in
                 self.objects
                     .intersections(last_step, step, &frequency, remaining_steps)?
             {
+                let intersection_color = if self.wrap_fade == 1.0 {
+                    intersection_color
+                } else {
+                    intersection_color.faded(self.wrap_fade.powi((walls_crossed + walls) as i32))
+                };
                 intersections.push(intersection_color);
                 let alpha = intersection_color.opacity();
                 object_opacity = alpha + object_opacity * (1.0 - alpha);
             }
+            walls_crossed += step.walls.len();
         }
         let last_step = steps.steps.last().ok_or(RaytracerError::IntegrationError(
             crate::rendering::integration::integrator::IntegrationError::NoStepsProduced,

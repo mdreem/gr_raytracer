@@ -794,6 +794,7 @@ impl<C: GeometryChart> Hittable<C> for VolumetricDisc {
 mod tests {
     use super::*;
     use crate::geometry::four_vector::FourVector;
+    use crate::geometry::quotient::Walls;
     use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::rendering::light::color::{CIETristimulus, Color};
     use crate::rendering::texture::{CheckerMapper, TemperatureData, TextureMap};
@@ -853,6 +854,7 @@ mod tests {
                 p: FourVector::new(1.0, 1.0, 0.0, 0.0, x),
                 t,
                 step: 0,
+                walls: Walls::NONE,
             }
         };
         let (from, to) = (mk(10.0, 0.0), mk(10.5, 0.003));
@@ -1064,6 +1066,7 @@ mod tests {
             ),
             t: 0.0,
             step: 0,
+            walls: Walls::NONE,
         };
         vec![mk(&from), mk(&to)]
     }
@@ -1193,6 +1196,7 @@ mod tests {
                 p: FourVector::new(1.0, 1.0, 0.0, 0.0, Point::new_cartesian(0.0, *x, 0.0, 0.0)),
                 t: 0.0,
                 step: 0,
+                walls: Walls::NONE,
             })
             .collect();
 
@@ -1241,6 +1245,7 @@ mod tests {
             p: FourVector::new(1.0, 1.0, 0.0, 0.0, Point::new_cartesian(0.0, x, 0.5, 0.0)),
             t: 0.0,
             step: 0,
+            walls: Walls::NONE,
         };
         // Chord at y = 0.5: gas episodes at |x| in ~(0.866, 2.958); the
         // window (-0.5 -> 0.5) lies wholly in the inner hole.
@@ -1284,6 +1289,7 @@ mod tests {
             p: FourVector::new(1.0, 1.0, 0.0, 0.0, Point::new_cartesian(0.0, x, 0.5, 0.0)),
             t: 0.0,
             step: 0,
+            walls: Walls::NONE,
         };
         // Chord at y = 0.5: gas at |x| in ~(0.866, 2.958). The cut at -0.7
         // (r ~ 0.86) is the only point in the hole; the window (-0.7 -> 0.9)

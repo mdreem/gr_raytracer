@@ -2,6 +2,7 @@ use crate::cli::cli::GlobalOpts;
 use crate::configuration::{HomeChartConfig, RenderConfig, TextureConfig};
 use crate::geometry::atlases::Atlas;
 use crate::geometry::atlases::kerr::KerrChart;
+use crate::geometry::atlases::poincare_ball::PoincareBallChart;
 use crate::geometry::atlases::spherical::SphericalChart;
 use crate::geometry::atlases::stereographic::StereographicChart;
 use crate::geometry::coordinates::boyer_lindquist::BoyerLindquistData;
@@ -31,9 +32,8 @@ use crate::scene_objects::objects::Objects;
 use crate::scene_objects::triangle_validation::{self, DEFAULT_FLATNESS_TOLERANCE};
 use crate::scene_objects::triangles::{Triangle, TriangleMesh};
 use crate::{configuration, scene_objects};
-use log::{debug, info};
+use log::{debug, info, warn};
 use nalgebra::Vector3;
-use std::f64::consts::PI;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -232,6 +232,14 @@ impl NamedChart for StereographicChart {
     }
 }
 
+/// The Poincare ball is hyperbolic space's only chart, so the automatic home chart is the only
+/// one; no configuration names it.
+impl NamedChart for PoincareBallChart {
+    fn named(_config: &HomeChartConfig, _reference: Self) -> Option<Self> {
+        None
+    }
+}
+
 impl NamedChart for KerrChart {
     fn named(config: &HomeChartConfig, reference: Self) -> Option<Self> {
         let (a, r_s) = match reference {
@@ -406,7 +414,8 @@ where
     let camera = Camera::new(
         camera_position,
         camera_momentum,
-        PI / 4.0,
+        // The camera's alpha is half the edge-to-edge angle.
+        opts.fov.to_radians() / 2.0,
         opts.height,
         opts.width,
         opts.phi,
@@ -484,6 +493,7 @@ where
                 let texture_mapper_sphere =
                     get_texture_mapper(&mut texture_mapper_factory, texture)?;
 
+                warn_if_outside_domain(geometry, camera_position.chart, radius, position);
                 let sphere = scene_objects::sphere::Sphere::new(
                     radius,
                     texture_mapper_sphere,
@@ -706,7 +716,46 @@ where
     // Enabled by either the per-scene TOML flag or the CLI override.
     scene.curved_star_membership = opts.curved_star_membership || curved_star_membership_config;
     scene.star_magnification_cap = magnification_cap_config.unwrap_or(f64::INFINITY);
+    scene.wrap_fade = config.wrap_fade.unwrap_or(1.0);
     Ok(scene)
+}
+
+/// In a quotient space, warn if a sphere reaches outside the fundamental domain, checked at 26
+/// points of its surface: rays meet copies of it only in the copies of the domain they pass
+/// through (see `triangle_validation`).
+fn warn_if_outside_domain<G: Geometry>(
+    geometry: &G,
+    chart: G::Chart,
+    radius: f64,
+    (x, y, z): (f64, f64, f64),
+) {
+    let Some(quotient) = geometry.quotient() else {
+        return;
+    };
+    let mut outside: f64 = 0.0;
+    for i in -1..=1 {
+        for j in -1..=1 {
+            for k in -1..=1 {
+                let direction = Vector3::new(i as f64, j as f64, k as f64);
+                if direction == Vector3::zeros() {
+                    continue;
+                }
+                let p = Vector3::new(x, y, z) + radius * direction.normalize();
+                let point = G::Chart::point_from_cartesian(
+                    chart,
+                    &Point::new_cartesian(0.0, p.x, p.y, p.z),
+                );
+                outside = outside.max(-quotient.domain().depth(&quotient.embed(&point)));
+            }
+        }
+    }
+    if outside > 0.0 {
+        warn!(
+            "The sphere of radius {radius} at ({x}, {y}, {z}) reaches outside the fundamental \
+             domain of the quotient space (by {outside:.3e}); near the domain's edges some of \
+             its copies are missed: move it inside"
+        );
+    }
 }
 
 fn get_texture_mapper(
@@ -741,6 +790,7 @@ fn get_texture_mapper(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::PI;
     use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::spacetimes::kerr::Kerr;
     use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
@@ -1000,6 +1050,280 @@ mod tests {
         let validation = triangle_validation::validate(&geometry, &triangles);
         assert!(!validation.has_warnings(), "{validation:?}");
 
+        let velocity =
+            resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+        let opts = App::try_parse_from(["gr_raytracer", "render"])
+            .unwrap()
+            .global_opts;
+        assert!(create_scene(&geometry, camera, velocity, opts, config).is_ok());
+    }
+
+    /// The flat self-portrait scenes build from their committed meshes, and every triangle passes
+    /// the checks, inside the cube in particular.
+    #[test]
+    fn the_flat_self_portrait_scenes_build_and_validate_cleanly() {
+        use crate::cli::cli::App;
+        use crate::geometry::geometry::RenderableGeometry;
+        use clap::Parser;
+        for (file, kind) in [
+            (
+                "three-torus-self-portrait.toml",
+                configuration::FlatQuotientKind::ThreeTorus,
+            ),
+            (
+                "half-turn-self-portrait.toml",
+                configuration::FlatQuotientKind::HalfTurn,
+            ),
+        ] {
+            let path = format!("{}/scene-definitions/{file}", env!("CARGO_MANIFEST_DIR"));
+            let config: RenderConfig =
+                toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let configuration::GeometryType::FlatQuotient {
+                kind: configured,
+                size,
+                centre,
+                max_distance,
+            } = config.geometry_type
+            else {
+                panic!("{file}: expected a FlatQuotient");
+            };
+            assert_eq!(configured, kind);
+            let geometry = crate::geometry::quotient::QuotientSpace::flat(
+                kind,
+                size,
+                Vector3::new(centre.0, centre.1, centre.2),
+                max_distance.unwrap_or(8.0 * size),
+            );
+            let mut triangles = Vec::new();
+            for object in &config.objects {
+                let configuration::ObjectsConfig::TriangleMesh {
+                    path, home_chart, ..
+                } = object
+                else {
+                    panic!("expected only meshes");
+                };
+                for t in obj::load(path).unwrap() {
+                    let triangle = triangle_from_config(
+                        &geometry,
+                        CartesianChart::Cartesian,
+                        t.vertices,
+                        t.uvs,
+                        home_chart,
+                    )
+                    .unwrap();
+                    triangles.push((triangle, DEFAULT_FLATNESS_TOLERANCE));
+                }
+            }
+            let validation = triangle_validation::validate(&geometry, &triangles);
+            assert!(!validation.has_warnings(), "{file}: {validation:?}");
+
+            let camera = Point::new_cartesian(0.0, 0.0, 0.0, 0.0);
+            let velocity =
+                resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+            let opts = App::try_parse_from(["gr_raytracer", "render"])
+                .unwrap()
+                .global_opts;
+            assert!(
+                create_scene(&geometry, camera, velocity, opts.clone(), config.clone()).is_ok()
+            );
+            // The camera must be in the cube.
+            let outside = Point::new_cartesian(0.0, 0.0, 3.5, 0.0);
+            let mut sink = Vec::new();
+            assert!(
+                geometry
+                    .render_ray(0, 0, opts, config, outside, &mut sink)
+                    .is_err()
+            );
+        }
+    }
+
+    /// The Poincare self-portrait builds from its committed meshes, and every triangle passes
+    /// the checks, inside the dodecahedron in particular; a camera outside it is refused.
+    #[test]
+    fn the_poincare_self_portrait_builds_and_validates_cleanly() {
+        use crate::cli::cli::App;
+        use crate::geometry::geometry::RenderableGeometry;
+        use clap::Parser;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scene-definitions/poincare-self-portrait.toml"
+        );
+        let config: RenderConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let configuration::GeometryType::SphericalQuotient {
+            kind: configuration::SphericalQuotientKind::PoincareDodecahedral,
+            radius,
+            max_distance,
+        } = config.geometry_type
+        else {
+            panic!("expected the Poincare dodecahedral space");
+        };
+        let geometry = crate::geometry::quotient::QuotientSpace::spherical(
+            configuration::SphericalQuotientKind::PoincareDodecahedral,
+            radius,
+            max_distance,
+        );
+        assert!((geometry.max_distance - PI * radius).abs() < 1e-12);
+        let camera = Point::new(0.0, 0.0, 0.0, 0.0, StereographicChart::WithNorthPole);
+        let mut triangles = Vec::new();
+        for object in &config.objects {
+            let configuration::ObjectsConfig::TriangleMesh {
+                path, home_chart, ..
+            } = object
+            else {
+                panic!("expected only meshes");
+            };
+            for t in obj::load(path).unwrap() {
+                let triangle =
+                    triangle_from_config(&geometry, camera.chart, t.vertices, t.uvs, home_chart)
+                        .unwrap();
+                assert_eq!(triangle.home_chart(), StereographicChart::WithNorthPole);
+                triangles.push((triangle, DEFAULT_FLATNESS_TOLERANCE));
+            }
+        }
+        let validation = triangle_validation::validate(&geometry, &triangles);
+        assert!(!validation.has_warnings(), "{validation:?}");
+
+        let velocity =
+            resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+        let opts = App::try_parse_from(["gr_raytracer", "render"])
+            .unwrap()
+            .global_opts;
+        assert!(create_scene(&geometry, camera, velocity, opts.clone(), config.clone()).is_ok());
+        // 0.4 in the Cartesian view is 0.76 R from the north pole, beyond the dodecahedron.
+        let outside = Point::new_cartesian(0.0, 0.0, 0.0, 0.4);
+        let mut sink = Vec::new();
+        assert!(
+            geometry
+                .render_ray(0, 0, opts, config, outside, &mut sink)
+                .is_err()
+        );
+    }
+
+    /// The hyperbolic scenes build from their committed meshes; every triangle of the
+    /// Seifert-Weber scene lies inside the dodecahedron, and the camera must too.
+    #[test]
+    fn the_hyperbolic_scenes_build_and_validate_cleanly() {
+        use crate::cli::cli::App;
+        use crate::geometry::geometry::RenderableGeometry;
+        use crate::geometry::spacetimes::hyperbolic::Hyperbolic;
+        use clap::Parser;
+        let load = |file: &str| -> RenderConfig {
+            let path = format!("{}/scene-definitions/{file}", env!("CARGO_MANIFEST_DIR"));
+            toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let opts = App::try_parse_from(["gr_raytracer", "render"])
+            .unwrap()
+            .global_opts;
+        let triangles_of = |config: &RenderConfig| -> Vec<Triangle<PoincareBallChart>> {
+            let mut triangles = Vec::new();
+            for object in &config.objects {
+                let configuration::ObjectsConfig::TriangleMesh {
+                    path, home_chart, ..
+                } = object
+                else {
+                    panic!("expected only meshes");
+                };
+                for t in obj::load(path).unwrap() {
+                    let geometry = Hyperbolic {
+                        radius: 1.0,
+                        escape_distance: 20.0,
+                    };
+                    triangles.push(
+                        triangle_from_config(
+                            &geometry,
+                            PoincareBallChart::Ball,
+                            t.vertices,
+                            t.uvs,
+                            home_chart,
+                        )
+                        .unwrap(),
+                    );
+                }
+            }
+            triangles
+        };
+
+        let config = load("hyperbolic-planets.toml");
+        let configuration::GeometryType::Hyperbolic { radius, .. } = config.geometry_type else {
+            panic!("expected plain hyperbolic space");
+        };
+        let geometry = Hyperbolic {
+            radius,
+            escape_distance: 20.0,
+        };
+        assert!(triangles_of(&config).len() > 40_000);
+        let camera = Point::new(0.0, 0.0, 0.0, 0.0, PoincareBallChart::Ball);
+        let velocity =
+            resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+        assert!(create_scene(&geometry, camera, velocity, opts.clone(), config).is_ok());
+
+        let config = load("seifert-weber-self-portrait.toml");
+        let configuration::GeometryType::HyperbolicQuotient {
+            kind,
+            radius,
+            max_distance,
+        } = config.geometry_type
+        else {
+            panic!("expected a hyperbolic quotient");
+        };
+        let geometry =
+            crate::geometry::quotient::QuotientSpace::hyperbolic(kind, radius, max_distance);
+        let triangles: Vec<_> = triangles_of(&config)
+            .into_iter()
+            .map(|t| (t, DEFAULT_FLATNESS_TOLERANCE))
+            .collect();
+        let validation = triangle_validation::validate(&geometry, &triangles);
+        assert!(!validation.has_warnings(), "{validation:?}");
+        let camera = Point::new(0.0, 0.0, -0.393344, 0.0, PoincareBallChart::Ball);
+        let velocity =
+            resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+        assert!(create_scene(&geometry, camera, velocity, opts.clone(), config.clone()).is_ok());
+        // 0.6 in the ball is 1.39 R from the centre, beyond the face facing +z.
+        let outside = Point::new_cartesian(0.0, 0.0, 0.0, 0.6);
+        let mut sink = Vec::new();
+        assert!(
+            geometry
+                .render_ray(0, 0, opts, config, outside, &mut sink)
+                .is_err()
+        );
+    }
+
+    /// The character sheet builds from its committed meshes, every triangle passing the checks.
+    #[test]
+    fn the_character_sheet_builds_and_validates_cleanly() {
+        use crate::cli::cli::App;
+        use clap::Parser;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scene-definitions/character-sheet.toml"
+        );
+        let config: RenderConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(config.geometry_type, configuration::GeometryType::Euclidean);
+        let geometry = EuclideanSpace::new();
+        let mut triangles = Vec::new();
+        for object in &config.objects {
+            let configuration::ObjectsConfig::TriangleMesh {
+                path, home_chart, ..
+            } = object
+            else {
+                panic!("expected only meshes");
+            };
+            for t in obj::load(path).unwrap() {
+                let triangle = triangle_from_config(
+                    &geometry,
+                    CartesianChart::Cartesian,
+                    t.vertices,
+                    t.uvs,
+                    home_chart,
+                )
+                .unwrap();
+                triangles.push((triangle, DEFAULT_FLATNESS_TOLERANCE));
+            }
+        }
+        assert_eq!(config.objects.len(), 6);
+        let validation = triangle_validation::validate(&geometry, &triangles);
+        assert!(!validation.has_warnings(), "{validation:?}");
+        let camera = Point::new_cartesian(0.0, 0.0001, 0.0, 1.45);
         let velocity =
             resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
         let opts = App::try_parse_from(["gr_raytracer", "render"])

@@ -81,10 +81,11 @@ impl<'a, G: Geometry> RedshiftComputer<'a, G> {
 mod tests {
     use super::*;
     use crate::geometry::coordinates::cartesian::CartesianChart;
-    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::geometry::{InnerProduct, SupportQuantities};
     use crate::geometry::point::Point;
+    use crate::geometry::quotient::Walls;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
     use crate::rendering::camera::Camera;
     use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
@@ -294,6 +295,7 @@ mod tests {
             p: p_emitter,
             t: 1.0,
             step: 1,
+            walls: Walls::NONE,
         };
         let redshift = computer.compute_redshift(&step, observer_energy);
         assert_abs_diff_eq!(redshift, (a_emitter / a_camera).sqrt(), epsilon = 1e-12);

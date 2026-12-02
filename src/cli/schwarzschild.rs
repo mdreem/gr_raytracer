@@ -153,6 +153,7 @@ mod tests {
             phi: 0.0,
             theta: 0.0,
             psi: 0.0,
+            fov: 90.0,
             camera_position: vec![],
             tone_mapping: ToneMappingMethod::Reinhard,
             show_sampling_mask: false,

@@ -2,6 +2,7 @@ pub mod blackbody;
 pub mod cli;
 pub mod euclidean;
 pub mod euclidean_spherical;
+pub mod hyperbolic;
 pub mod hypersphere;
 pub mod kerr;
 pub mod kerr_bl;

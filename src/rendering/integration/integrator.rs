@@ -1,9 +1,9 @@
-use crate::geometry::atlases::Atlas;
 use crate::geometry::coordinates::chart::{Chart, GeometryChart};
 use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::geometry::{GeodesicSolver, Geometry};
 use crate::geometry::point::Point;
+use crate::geometry::quotient::Walls;
 use crate::rendering::error::RaytracerError;
 #[cfg(test)]
 use crate::rendering::integration::dense_output::DenseRaySegment;
@@ -26,6 +26,10 @@ pub struct Step<C: CartesianConvertible> {
     pub p: FourVector<C>,
     pub t: f64,
     pub step: usize,
+    /// In a quotient space, the walls of the fundamental domain the ray crossed since the
+    /// previous step; this step has been mapped back into the domain across them, the previous
+    /// one has not (see `Quotient::copies`).
+    pub walls: Walls,
 }
 
 impl<C: GeometryChart> Step<C> {
@@ -36,6 +40,7 @@ impl<C: GeometryChart> Step<C> {
             p: self.p.at.chart.transition_four_vector(&self.p, chart),
             t: self.t,
             step: self.step,
+            walls: self.walls,
         }
     }
 }
@@ -120,6 +125,8 @@ pub enum IntegrationError {
     MaxStepsReached,
     #[error("No steps produced")]
     NoStepsProduced,
+    #[error("A step crossed more walls of the fundamental domain than a step should")]
+    TooManyWalls,
 }
 
 /// How the integrator advances by one accepted step. Rendering uses `Plain`; tests keep the
@@ -250,7 +257,13 @@ impl<G: Geometry> Integrator<'_, G> {
         );
         let x = Point::new(y[0], y[1], y[2], y[3], initial_chart);
         let p = geodesic_solver.momentum_from_state(&y);
-        result.push(Step { x, p, t, step: 0 });
+        result.push(Step {
+            x,
+            p,
+            t,
+            step: 0,
+            walls: Walls::NONE,
+        });
 
         #[cfg(debug_assertions)]
         let initial_constants = self.geometry.get_constants_of_motion(&x, &p);
@@ -264,7 +277,7 @@ impl<G: Geometry> Integrator<'_, G> {
         let mut previous_chart = initial_chart;
         for i in 1..self.integration_configuration.max_steps {
             let last_y = y;
-            let step = stepper.advance(
+            let accepted = stepper.advance(
                 &y,
                 t,
                 h,
@@ -272,35 +285,45 @@ impl<G: Geometry> Integrator<'_, G> {
                 &*geodesic_solver,
                 i - 1,
             )?;
-            y = step.state;
+            y = accepted.state;
             // Advance the solver parameter by the step actually taken, and carry
             // the controller's suggestion into the next iteration.
-            t += step.h_taken;
-            h = step.h_next;
+            t += accepted.h_taken;
+            h = accepted.h_next;
 
-            let x_previous_chart = Point::new(y[0], y[1], y[2], y[3], previous_chart);
-            let p_previous_chart = geodesic_solver.momentum_from_state(&y);
-            let new_chart = self.geometry.integration_chart(&x_previous_chart);
-
-            let (x, p) = if previous_chart != new_chart {
-                let x_new_chart = previous_chart.transition_point(&x_previous_chart, new_chart);
-                let p_new_chart =
-                    previous_chart.transition_four_vector(&p_previous_chart, new_chart);
-
-                geodesic_solver = self.geometry.get_geodesic_solver(&p_new_chart);
-                stepper.solver_created(&p_new_chart);
-                y = geodesic_solver.create_initial_state(&p_new_chart);
-
-                (x_new_chart, p_new_chart)
-            } else {
-                (x_previous_chart, p_previous_chart)
+            let mut step = Step {
+                x: Point::new(y[0], y[1], y[2], y[3], previous_chart),
+                p: geodesic_solver.momentum_from_state(&y),
+                t,
+                step: i,
+                walls: Walls::NONE,
             };
+            // In a quotient space, carry a step that left the fundamental domain back in. A
+            // non-finite step is left for `should_stop`.
+            if let Some(quotient) = self.geometry.quotient()
+                && step.x.vector.iter().all(|c| c.is_finite())
+            {
+                let previous = &result.last().expect("the initial step is pushed above").x;
+                step = quotient.wrap(previous, &step)?;
+            }
+            let new_chart = self.geometry.integration_chart(&step.x);
+            if previous_chart != new_chart {
+                step = step.in_chart(new_chart);
+            }
+            if previous_chart != new_chart || !step.walls.is_empty() {
+                geodesic_solver = self.geometry.get_geodesic_solver(&step.p);
+                stepper.solver_created(&step.p);
+                y = geodesic_solver.create_initial_state(&step.p);
+            }
             previous_chart = new_chart;
-
-            result.push(Step { x, p, t, step: i });
+            result.push(step);
 
             #[cfg(debug_assertions)]
             {
+                let (x, p) = {
+                    let step = result.last().expect("just pushed");
+                    (step.x, step.p)
+                };
                 let k_dot_k = self.geometry.inner_product(&x, &p, &p);
                 // For a photon, k.k should always be exactly 0.0
                 let k_drift = k_dot_k.abs();

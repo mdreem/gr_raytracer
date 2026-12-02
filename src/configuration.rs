@@ -21,6 +21,12 @@ pub struct RenderConfig {
     /// When omitted, only `celestial_texture` is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub star_catalog: Option<StarCatalogConfig>,
+    /// In a quotient space (`FlatQuotient`, `SphericalQuotient`, `HyperbolicQuotient`), dim
+    /// each copy of an object by this factor for every wall of the fundamental domain the ray
+    /// crossed to reach it: the copy n walls away is seen at `wrap_fade`^n of its brightness,
+    /// as opaque as ever. Unset or 1: every copy as bright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_fade: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, Debug, PartialEq, Clone)]
@@ -262,15 +268,73 @@ pub enum GeometryType {
     HyperSphere {
         radius: f64,
     },
+    /// A flat closed universe: the cube of side `size` centred at `centre` (default the origin)
+    /// with opposite faces glued, by translation or, for the z faces, as `kind` says (see
+    /// `FlatQuotientKind`). The camera must be inside the cube, and objects should be: each is
+    /// seen in every copy of the cube. Rays travel `max_distance` (default eight cube sides),
+    /// up to the end of the integration step that gets there; one that has hit nothing by then
+    /// shows black.
+    FlatQuotient {
+        kind: FlatQuotientKind,
+        size: f64,
+        #[serde(default)]
+        centre: (f64, f64, f64),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_distance: Option<f64>,
+    },
+    /// A spherical closed universe: R x S^3 of radius `radius`, as `HyperSphere`, modulo the
+    /// finite group of unit quaternions `kind` names (see `SphericalQuotientKind`), acting by left
+    /// multiplication. The fundamental domain is the group's Dirichlet domain about the north
+    /// pole, the origin of the Cartesian view; the camera must be inside it, and objects should
+    /// be. Rays travel `max_distance`, by default as far as needed before every ray repeats:
+    /// pi R (half a great circle) if the group contains -1, as I*, Q8 and L(p, 1) for even p
+    /// do, else 2 pi R.
+    SphericalQuotient {
+        kind: SphericalQuotientKind,
+        radius: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_distance: Option<f64>,
+    },
+    /// The static open universe R x H^3, hyperbolic space of curvature radius `radius`. The
+    /// Cartesian view (camera position, triangle vertices) is the Poincare ball: the unit ball,
+    /// its boundary the sphere at infinity, the point at distance d from the origin in direction n
+    /// at tanh(d / 2R) n. Rays escape once they are `escape_distance` (default 20, in units of R;
+    /// it replaces --max-radius) from the origin and show the celestial texture in the direction
+    /// of the point at infinity they head for.
+    Hyperbolic {
+        radius: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        escape_distance: Option<f64>,
+    },
+    /// A hyperbolic closed universe: R x H^3 of radius `radius`, as `Hyperbolic`, modulo the
+    /// group `kind` names (see `HyperbolicQuotientKind`); the fundamental domain is a polyhedron
+    /// around the origin of the Cartesian view, the camera must be inside it, and objects should
+    /// be. Rays travel `max_distance` (default 12 R: copies shrink and neighbouring rays separate
+    /// like e^d, so farther the image is sub-pixel and no longer converges); one that has hit
+    /// nothing by then shows black.
+    HyperbolicQuotient {
+        kind: HyperbolicQuotientKind,
+        radius: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_distance: Option<f64>,
+    },
 }
 
+/// Cube sides a ray in a `FlatQuotient` travels by default.
+const DEFAULT_FLAT_QUOTIENT_DISTANCE: f64 = 8.0;
+
 use crate::geometry::geometry::RenderableGeometry;
+use crate::geometry::quotient::QuotientSpace;
 use crate::geometry::spacetimes::euclidean::EuclideanSpace;
 use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
+pub use crate::geometry::spacetimes::flat_quotient::FlatQuotientKind;
+use crate::geometry::spacetimes::hyperbolic::{DEFAULT_ESCAPE_DISTANCE, Hyperbolic};
+pub use crate::geometry::spacetimes::hyperbolic_quotient::HyperbolicQuotientKind;
 use crate::geometry::spacetimes::hypersphere::HyperSphere;
 use crate::geometry::spacetimes::kerr::Kerr;
 use crate::geometry::spacetimes::kerr_bl::KerrBL;
 use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
+pub use crate::geometry::spacetimes::spherical_quotient::SphericalQuotientKind;
 
 impl GeometryType {
     pub fn get_renderable_geometry(&self) -> Box<dyn RenderableGeometry> {
@@ -292,6 +356,34 @@ impl GeometryType {
                 horizon_epsilon,
             } => Box::new(KerrBL::new(*radius, *a, *horizon_epsilon)),
             GeometryType::HyperSphere { radius } => Box::new(HyperSphere { radius: *radius }),
+            GeometryType::FlatQuotient {
+                kind,
+                size,
+                centre,
+                max_distance,
+            } => Box::new(QuotientSpace::flat(
+                *kind,
+                *size,
+                nalgebra::Vector3::new(centre.0, centre.1, centre.2),
+                max_distance.unwrap_or(DEFAULT_FLAT_QUOTIENT_DISTANCE * size),
+            )),
+            GeometryType::SphericalQuotient {
+                kind,
+                radius,
+                max_distance,
+            } => Box::new(QuotientSpace::spherical(*kind, *radius, *max_distance)),
+            GeometryType::Hyperbolic {
+                radius,
+                escape_distance,
+            } => Box::new(Hyperbolic {
+                radius: *radius,
+                escape_distance: escape_distance.unwrap_or(DEFAULT_ESCAPE_DISTANCE),
+            }),
+            GeometryType::HyperbolicQuotient {
+                kind,
+                radius,
+                max_distance,
+            } => Box::new(QuotientSpace::hyperbolic(*kind, *radius, *max_distance)),
         }
     }
 }
@@ -440,7 +532,7 @@ impl Default for ObjectsConfig {
 mod tests {
     use crate::configuration::{
         AdaptiveSamplingConfig, GeometryType, HomeChartConfig, ObjectsConfig, RenderConfig,
-        TextureConfig,
+        SphericalQuotientKind, TextureConfig,
     };
 
     #[test]
@@ -522,6 +614,7 @@ mod tests {
             camera_velocity: Default::default(),
             adaptive_sampling: Default::default(),
             star_catalog: None,
+            wrap_fade: None,
             objects: vec![
                 ObjectsConfig::Sphere {
                     radius: 1.0,
@@ -724,6 +817,34 @@ mod tests {
 
         let (_, _, home_chart) = triangle(r#"home_chart = "BoyerLindquist""#);
         assert_eq!(home_chart, HomeChartConfig::BoyerLindquist);
+    }
+
+    #[test]
+    fn spherical_quotient_kinds_parse() {
+        let geometry = |kind: &str| -> GeometryType {
+            toml::from_str::<std::collections::HashMap<String, GeometryType>>(&format!(
+                "[geometry.SphericalQuotient]\nkind = {kind}\nradius = 2.0\n"
+            ))
+            .unwrap()
+            .remove("geometry")
+            .unwrap()
+        };
+        assert_eq!(
+            geometry("\"PoincareDodecahedral\""),
+            GeometryType::SphericalQuotient {
+                kind: SphericalQuotientKind::PoincareDodecahedral,
+                radius: 2.0,
+                max_distance: None,
+            }
+        );
+        assert_eq!(
+            geometry("{ Lens = { p = 5 } }"),
+            GeometryType::SphericalQuotient {
+                kind: SphericalQuotientKind::Lens { p: 5 },
+                radius: 2.0,
+                max_distance: None,
+            }
+        );
     }
 
     /// Every scene definition shipped with the repository must parse.

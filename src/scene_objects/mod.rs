@@ -3,7 +3,7 @@ pub mod disc;
 pub mod obj;
 pub mod objects;
 
-mod hittable;
+pub(crate) mod hittable;
 pub mod sphere;
 pub mod triangle_validation;
 pub mod triangles;

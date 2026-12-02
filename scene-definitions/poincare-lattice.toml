@@ -1,0 +1,95 @@
+# The structure of the Poincare dodecahedral space: the 3-sphere of radius 10 modulo the binary icosahedral
+# group, a dodecahedron with opposite faces glued after a tenth of a turn. Its 120 copies tile
+# the 3-sphere; the rods connect their centres, five around every edge of the domain.
+#
+# A rod runs from the centre of the fundamental domain to the centre of each face, one colour
+# per pair of opposite faces, with a dark band halfway and at the wall; through the walls they
+# join into the network connecting the copies of the domain. A short yellow flag points from
+# the centre in a direction no gluing preserves, so it shows how each copy is turned. Each copy
+# is dimmed to 0.85 for every wall a ray crossed to reach it (wrap_fade).
+#
+#   uv run scripts/meshes/generate_domain_lattice.py --space poincare
+celestial_temperature = 0.0
+wrap_fade = 0.85
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+# Adaptive sampling with 2x2 strata: enough to antialias mesh edges and texture stripes,
+# at a quarter of the default 4x4's cost.
+[adaptive_sampling]
+samples_per_axis = 2
+
+[geometry_type.SphericalQuotient]
+kind = "PoincareDodecahedral"
+radius = 10.0
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/poincare-lattice/rods-0.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/poincare-lattice/rods-0.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/poincare-lattice/rods-1.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/poincare-lattice/rods-1.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/poincare-lattice/rods-2.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/poincare-lattice/rods-2.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/poincare-lattice/rods-3.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/poincare-lattice/rods-3.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/poincare-lattice/rods-4.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/poincare-lattice/rods-4.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/poincare-lattice/rods-5.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/poincare-lattice/rods-5.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/poincare-lattice/flag.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/poincare-lattice/flag.png"

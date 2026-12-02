@@ -1,0 +1,65 @@
+# The structure of a 3-torus: the cube of side 4 with opposite faces glued by translation. The rods make the
+# cubic lattice, the flag shows every copy unturned.
+#
+# A rod runs from the centre of the fundamental domain to the centre of each face, one colour
+# per pair of opposite faces, with a dark band halfway and at the wall; through the walls they
+# join into the network connecting the copies of the domain. A short yellow flag points from
+# the centre in a direction no gluing preserves, so it shows how each copy is turned. Each copy
+# is dimmed to 0.85 for every wall a ray crossed to reach it (wrap_fade).
+#
+#   uv run scripts/meshes/generate_domain_lattice.py --space three-torus
+celestial_temperature = 0.0
+wrap_fade = 0.85
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+# Adaptive sampling with 2x2 strata: enough to antialias mesh edges and texture stripes,
+# at a quarter of the default 4x4's cost.
+[adaptive_sampling]
+samples_per_axis = 2
+
+[geometry_type.FlatQuotient]
+kind = "ThreeTorus"
+size = 4.0
+max_distance = 64.0
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/three-torus-lattice/rods-0.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/three-torus-lattice/rods-0.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/three-torus-lattice/rods-1.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/three-torus-lattice/rods-1.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/three-torus-lattice/rods-2.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/three-torus-lattice/rods-2.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/three-torus-lattice/flag.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/three-torus-lattice/flag.png"

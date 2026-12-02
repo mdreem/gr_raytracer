@@ -64,6 +64,9 @@ pub struct TriangleValidation {
     /// Touching or crossing a naked singular disc; worst is the smallest distance from the axis
     /// at which the triangle crosses the disc's plane.
     pub singular_disc: Check,
+    /// A vertex outside the fundamental domain of a quotient space; worst is the largest depth
+    /// outside (see `FundamentalDomain::depth`).
+    pub outside_domain: Check,
     /// Suggested factor by which to subdivide the worst flatness failure's edges: the deviation
     /// scales with the square of the edge length.
     pub flatness_refinement: Option<f64>,
@@ -85,6 +88,10 @@ pub struct TriangleMeasures {
     /// Closest approach to the axis where the triangle crosses a naked singular disc's plane, if
     /// within the disc.
     pub singular_disc: Option<f64>,
+    /// How far the vertex furthest outside the fundamental domain of a quotient space lies
+    /// outside it, if one does. The domain is convex, so a triangle whose vertices are inside is
+    /// inside (to within its flatness deviation).
+    pub outside_domain: Option<f64>,
 }
 
 fn cartesian<C: GeometryChart>(coordinates: &Vector3<f64>, chart: C) -> Vector3<f64> {
@@ -257,6 +264,18 @@ pub fn measure<G: Geometry>(geometry: &G, triangle: &Triangle<G::Chart>) -> Tria
         closest_approach_in_equatorial_plane(&in_cartesian).filter(|rho| *rho <= radius)
     });
 
+    let outside_domain = geometry.quotient().and_then(|quotient| {
+        let outside = vertices
+            .iter()
+            .map(|v| {
+                -quotient
+                    .domain()
+                    .depth(&quotient.embed(&Point::new(0.0, v[0], v[1], v[2], home)))
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        (outside > 0.0).then_some(outside)
+    });
+
     TriangleMeasures {
         deviation,
         relative_deviation,
@@ -264,6 +283,7 @@ pub fn measure<G: Geometry>(geometry: &G, triangle: &Triangle<G::Chart>) -> Tria
         azimuth_span,
         inside_horizon,
         singular_disc,
+        outside_domain,
     }
 }
 
@@ -312,6 +332,9 @@ pub fn validate<G: Geometry>(
         if let Some(rho) = measures.singular_disc {
             validation.singular_disc.fail(worst(rho), |a, b| a < b);
         }
+        if let Some(outside) = measures.outside_domain {
+            validation.outside_domain.fail(worst(outside), |a, b| a > b);
+        }
     }
     validation
 }
@@ -325,6 +348,7 @@ impl TriangleValidation {
             &self.azimuth_span,
             &self.horizon,
             &self.singular_disc,
+            &self.outside_domain,
         ]
         .iter()
         .any(|check| check.failures > 0)
@@ -376,6 +400,14 @@ impl TriangleValidation {
             &self.singular_disc,
             "touch or cross the singular disc r = 0",
             "distance from the axis",
+            String::new(),
+        );
+        report(
+            &self.outside_domain,
+            "reach outside the fundamental domain of the quotient space; a ray meets copies of \
+             them only in the copies of the domain it passes through, so near the domain's edges \
+             some are missed: move them inside",
+            "distance outside",
             String::new(),
         );
     }
@@ -708,5 +740,46 @@ mod tests {
             around(Vector3::new(4.0, 3.0, 0.5), 1.0),
         );
         assert_eq!(geodesic_flatness_deviation(&kerr, &triangle), None);
+    }
+
+    /// In a quotient space a triangle reaching outside the fundamental domain warns, with how
+    /// far its worst vertex lies outside; triangles inside, even touching a wall, do not.
+    #[test]
+    fn triangles_outside_the_fundamental_domain_are_flagged() {
+        use crate::geometry::quotient::QuotientSpace;
+        use crate::geometry::spacetimes::flat_quotient::FlatQuotientKind;
+        let geometry = QuotientSpace::flat(
+            FlatQuotientKind::HalfTurn,
+            2.0,
+            Vector3::new(0.0, 1.0, 0.0),
+            16.0,
+        );
+        let cartesian = CartesianChart::Cartesian;
+        let inside = triangle_in(cartesian, around(Vector3::new(0.3, 1.2, -0.4), 0.5));
+        let touching = triangle_in(
+            cartesian,
+            [
+                Vector3::new(1.0, 1.0, 0.0),
+                Vector3::new(0.5, 0.0, 0.0),
+                Vector3::new(0.5, 1.0, 1.0),
+            ],
+        );
+        let outside = triangle_in(cartesian, around(Vector3::new(0.9, 0.2, 0.9), 0.5));
+        assert_eq!(measure(&geometry, &inside).outside_domain, None);
+        assert_eq!(measure(&geometry, &touching).outside_domain, None);
+        let validation = validate(
+            &geometry,
+            &[(inside, 1e-4), (touching, 1e-4), (outside.clone(), 1e-4)],
+        );
+        assert_eq!(validation.outside_domain.failures, 1);
+        let worst = validation.outside_domain.worst.as_ref().unwrap();
+        assert_eq!(worst.index, 2);
+        // Vertex (0.9, 0.2, 0.9) + 0.5 (0.5, -0.4, 0.1) is 0.15 beyond the face x = 1.
+        assert!((worst.value - 0.15).abs() < 1e-12, "{}", worst.value);
+        assert!(validation.has_warnings());
+        assert_eq!(
+            measure(&EuclideanSpace::new(), &outside).outside_domain,
+            None
+        );
     }
 }

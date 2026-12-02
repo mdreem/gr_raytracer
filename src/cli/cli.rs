@@ -57,6 +57,12 @@ pub struct GlobalOpts {
     /// --theta.
     #[arg(long, default_value = "0.0")]
     pub psi: f64,
+    /// Vertical field of view (degrees), edge to edge. The image maps
+    /// directions stereographically (the angle from the view axis is
+    /// 2 atan of the distance from the image centre), so straight lines
+    /// bend towards the edges, less the narrower the view.
+    #[arg(long, default_value = "90.0")]
+    pub fov: f64,
     #[arg(long, default_value = "reinhard")]
     pub tone_mapping: ToneMappingMethod,
     /// Linear exposure multiplier applied to scene radiance before tone

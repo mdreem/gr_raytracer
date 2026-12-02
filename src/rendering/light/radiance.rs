@@ -39,6 +39,17 @@ impl Radiance {
         )
     }
 
+    /// The light scaled by `factor`, the transmittance unchanged: as bright as `factor` of
+    /// this, as opaque as this.
+    pub fn faded(self, factor: f64) -> Self {
+        Self::new(
+            factor * self.x,
+            factor * self.y,
+            factor * self.z,
+            self.transmittance,
+        )
+    }
+
     pub fn opacity(self) -> f64 {
         1.0 - self.transmittance
     }

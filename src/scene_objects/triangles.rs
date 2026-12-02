@@ -691,6 +691,7 @@ mod tests {
     use super::*;
     use crate::geometry::coordinates::cartesian::CartesianChart;
     use crate::geometry::four_vector::FourVector;
+    use crate::geometry::quotient::Walls;
     use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::rendering::light::color::Color;
     use crate::rendering::texture::CheckerMapper;
@@ -738,12 +739,14 @@ mod tests {
                 p: FourVector::new(d[0], d[1], d[2], d[3], start),
                 t: 0.0,
                 step: 0,
+                walls: Walls::NONE,
             },
             Step {
                 x: end,
                 p: FourVector::new(d[0], d[1], d[2], d[3], end),
                 t: 1.0,
                 step: 1,
+                walls: Walls::NONE,
             },
         )
     }
@@ -918,6 +921,7 @@ mod tests {
             p: FourVector::new(1.3, -0.4, 0.02, 0.05, x),
             t: 0.0,
             step: 0,
+            walls: Walls::NONE,
         };
         let vertices = [(7.0, 1.1, 0.3), (7.5, 1.3, 0.4), (6.5, 1.2, 0.5)]
             .map(|(r, theta, phi)| Point::new_spherical(0.0, r, theta, phi));
@@ -1004,6 +1008,7 @@ mod tests {
         use crate::geometry::atlases::spherical::SphericalChart;
         use crate::geometry::coordinates::conversion::CartesianConvertible;
         use crate::geometry::coordinates::spherical::RotatedSpherical;
+        use crate::geometry::quotient::Walls;
         use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
 
         /// SplitMix64: a small deterministic generator for the randomized tests.
@@ -1050,6 +1055,7 @@ mod tests {
                 p: FourVector::new(1.0, v[0], v[1], v[2], x),
                 t,
                 step: 0,
+                walls: Walls::NONE,
             }
         }
 
