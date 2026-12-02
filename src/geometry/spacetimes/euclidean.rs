@@ -143,7 +143,7 @@ impl Geometry for EuclideanSpace {
                 let c = g * (t_tetrad[j] + velocity[j]);
                 res += a * b * c;
 
-                res += 2.0 * g * t_tetrad[i] * velocity[j];
+                res += 2.0 * g * velocity[i] * t_tetrad[j];
 
                 matrix[(i, j)] = res;
             }
@@ -251,12 +251,34 @@ impl SupportQuantities for EuclideanSpace {
 
 #[cfg(test)]
 mod tests {
-    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::point::Point;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::rendering::camera::Camera;
     use crate::rendering::camera::debug::save_rays_to_file;
     use std::f64::consts::PI;
+
+    #[test]
+    fn forward_boost_maps_time_axis_and_aberrates_light() {
+        use crate::geometry::geometry::Geometry;
+        use approx::assert_abs_diff_eq;
+        let g = EuclideanSpace::new();
+        let p = Point::new_cartesian(0.0, 0.0, 0.0, 5.0);
+        for v in [-0.6_f64, 0.0, 0.6] {
+            let gamma = (1.0 - v * v).sqrt().recip();
+            let u = FourVector::new(gamma, gamma * v, 0.0, 0.0, p);
+            let boost = g.lorentz_transformation(&p, &u);
+            assert_abs_diff_eq!(
+                boost * g.get_tetrad_at(&p).t.vector,
+                u.vector,
+                epsilon = 1e-12
+            );
+            // Future-directed light transverse to the boost aberrates toward +v.
+            let light = boost * nalgebra::Vector4::new(1.0, 0.0, 1.0, 0.0);
+            assert_abs_diff_eq!(light[1] / light[0], v, epsilon = 1e-12);
+            assert_abs_diff_eq!(light[2] / light[0], 1.0 / gamma, epsilon = 1e-12);
+        }
+    }
 
     #[ignore]
     #[test]
