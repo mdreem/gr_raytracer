@@ -39,7 +39,7 @@ pub struct KerrTemperatureComputer {
 
 const NUM_LUT_STEPS: usize = 1000;
 const NUM_INTEGRATION_STEPS: i32 = 1000;
-const NUM_STEPS_FIND_MAXIMUM: i32 = 10;
+const NUM_STEPS_FIND_MAXIMUM: usize = 128;
 
 impl KerrTemperatureComputer {
     pub fn new(
@@ -73,18 +73,7 @@ impl KerrTemperatureComputer {
             radial_temperature_profile: Vec::new(),
         };
 
-        let mut max_f = 0.0;
-        let mut max_r = 0.0;
-
-        let dr = (effective_outer_radius - r_isco) / NUM_STEPS_FIND_MAXIMUM as f64;
-        for i in 0..NUM_STEPS_FIND_MAXIMUM {
-            let r = r_isco + (i as f64 + 0.5) * dr;
-            let f = tmp_computer.compute_f(r)?;
-            if max_f < f {
-                max_f = f;
-                max_r = r;
-            }
-        }
+        let (max_r, max_f) = tmp_computer.find_peak_flux(effective_outer_radius)?;
         info!("Max f: {} at radius: {}", max_f, max_r);
 
         let integral = tmp_computer.compute_integral(max_r, r_isco)?;
@@ -114,6 +103,65 @@ impl KerrTemperatureComputer {
         tmp_computer.radial_temperature_profile = profile;
 
         Ok(tmp_computer)
+    }
+
+    /// Bracket the inner flux peak on a logarithmic offset grid, then refine
+    /// it locally. Keep sampled endpoints: a narrow disc can peak at r_out.
+    fn find_peak_flux(&self, outer_radius: f64) -> Result<(f64, f64), RaytracerError> {
+        let span = outer_radius - self.r_isco;
+        let offset_scale = self.r_isco * 1e-6;
+        let log_span = (span / offset_scale).ln_1p();
+        let mut radii = [0.0; NUM_STEPS_FIND_MAXIMUM];
+        let mut best_index = 0;
+        let mut best = (self.r_isco, 0.0);
+        for (i, r) in radii.iter_mut().enumerate() {
+            *r = if i == NUM_STEPS_FIND_MAXIMUM - 1 {
+                outer_radius
+            } else {
+                self.r_isco
+                    + offset_scale
+                        * (log_span * i as f64 / (NUM_STEPS_FIND_MAXIMUM - 1) as f64).exp_m1()
+            };
+            let flux = self.compute_f(*r)?;
+            if flux > best.1 {
+                best = (*r, flux);
+                best_index = i;
+            }
+        }
+
+        let mut left = radii[best_index.saturating_sub(1)];
+        let mut right = radii[(best_index + 1).min(NUM_STEPS_FIND_MAXIMUM - 1)];
+        let ratio = (5.0_f64.sqrt() - 1.0) / 2.0;
+        let mut c = right - ratio * (right - left);
+        let mut d = left + ratio * (right - left);
+        let mut fc = self.compute_f(c)?;
+        let mut fd = self.compute_f(d)?;
+        // Bounded work; beyond this precision finite-difference noise in the
+        // flux is more significant than the uncertainty in the peak radius.
+        for _ in 0..48 {
+            for candidate in [(c, fc), (d, fd)] {
+                if candidate.1 > best.1 {
+                    best = candidate;
+                }
+            }
+            if right - left <= 1e-10 * self.r_isco {
+                break;
+            }
+            if fc > fd {
+                right = d;
+                d = c;
+                fd = fc;
+                c = right - ratio * (right - left);
+                fc = self.compute_f(c)?;
+            } else {
+                left = c;
+                c = d;
+                fc = fd;
+                d = left + ratio * (right - left);
+                fd = self.compute_f(d)?;
+            }
+        }
+        Ok(best)
     }
 
     fn conserved_energy(&self, r: f64) -> Result<f64, RaytracerError> {
@@ -275,6 +323,53 @@ mod tests {
             ratio,
             expected_ratio
         );
+    }
+
+    #[test]
+    fn gr4_peak_temperature_matches_requested_temperature() {
+        // radius = 2M; a = 0.998M exercises the narrow inner peak.
+        for (a, outer) in [(0.998, 40.0), (0.998, 400.0), (0.0, 40.0), (-0.998, 40.0)] {
+            let target: f64 = 10_000.0;
+            let computer = KerrTemperatureComputer::new(target, outer, a, 2.0).unwrap();
+            // Independent uniform scan of the inner region, fine enough to resolve
+            // the peak without using the production peak-search grid.
+            let end = outer.min(computer.r_isco + 20.0);
+            let peak = (0..=2000)
+                .map(|i| {
+                    let r = computer.r_isco + (end - computer.r_isco) * i as f64 / 2000.0;
+                    (computer.compute_f(r).unwrap() / SIGMA_SB).powf(0.25)
+                })
+                .fold(0.0_f64, f64::max);
+            assert!(
+                (peak / target - 1.0).abs() < 0.001,
+                "a={a}, outer={outer}: peak={peak}, target={target}"
+            );
+            if outer == 40.0 {
+                let lut_peak = computer
+                    .radial_temperature_profile
+                    .iter()
+                    .map(|(_, t)| *t)
+                    .fold(0.0_f64, f64::max);
+                assert!(
+                    (lut_peak / target - 1.0).abs() < 0.005,
+                    "a={a}: LUT peak={lut_peak}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gr4_narrow_and_clamped_discs_keep_boundary_peak() {
+        let r_isco = circular_orbit::r_isco(2.0, 0.0);
+        for outer in [r_isco + 0.01, r_isco, r_isco - 1.0] {
+            let computer = KerrTemperatureComputer::new(2000.0, outer, 0.0, 2.0).unwrap();
+            let &(end, _) = computer.radial_temperature_profile.last().unwrap();
+            let peak = computer.compute_temperature(end).unwrap();
+            assert!(
+                peak.is_finite() && (peak / 2000.0 - 1.0).abs() < 0.001,
+                "outer={outer}: boundary temperature={peak}"
+            );
+        }
     }
 
     /// The retrograde disc's temperature profile must start at the
