@@ -52,7 +52,9 @@ fn solid_angle_from_vecs(
     b_vec: &Vector3<f64>,
     c_vec: &Vector3<f64>,
 ) -> Result<f64, RaytracerError> {
-    let num = a_vec.dot(&b_vec.cross(c_vec));
+    // det(a, b, c) = det(a, b-a, c-a). For a tiny footprint the differences
+    // are small, avoiding cancellation between order-one cross-product terms.
+    let num = a_vec.dot(&(b_vec - a_vec).cross(&(c_vec - a_vec)));
     let denom = 1.0 + a_vec.dot(b_vec) + b_vec.dot(c_vec) + c_vec.dot(a_vec);
 
     let angle = 2.0 * num.atan2(denom);
@@ -496,10 +498,13 @@ impl<'a, G: Geometry> Raytracer<'a, G> {
             for i in 0..n {
                 let p0 = poly[i];
                 let p1 = poly[(i + 1) % n];
-                if let Ok(area) = solid_angle_from_vecs(&centroid, &p0, &p1) {
-                    footprint += area.abs();
-                    signed_area += area;
-                }
+                let Ok(area) = solid_angle_from_vecs(&centroid, &p0, &p1) else {
+                    // An invalid fan wedge has no footprint and must not query
+                    // the catalogue with degenerate half-space constraints.
+                    continue;
+                };
+                footprint += area.abs();
+                signed_area += area;
                 stars.clear();
                 catalog
                     .stars
@@ -723,5 +728,136 @@ mod local_sky_tests {
             check(&bl, p, bl.get_zamo_velocity_at(&p)),
             epsilon = 1e-12
         );
+    }
+}
+
+#[cfg(test)]
+mod polygon_regressions {
+    use super::*;
+    use crate::geometry::four_vector::FourVector;
+    use crate::geometry::point::Point;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
+    use crate::rendering::camera::Camera;
+    use crate::rendering::integration::integrator::IntegrationConfiguration;
+    use crate::rendering::light::color::ToneMappingMethod;
+    use crate::rendering::scene::Scene;
+    use crate::rendering::stars::{octree::Octree, star_catalog::StarCatalog};
+    use crate::rendering::texture::{BlackBodyMapper, TextureData};
+    use crate::scene_objects::objects::Objects;
+    use std::sync::Arc;
+
+    fn renderer(
+        g: &EuclideanSpace,
+        directions: Vec<Vector3<f64>>,
+    ) -> Raytracer<'_, EuclideanSpace> {
+        let p = Point::new_cartesian(0.0, 0.0, 0.0, 5.0);
+        let camera = Camera::new(
+            p,
+            FourVector::new(1.0, 0.0, 0.0, 0.0, p),
+            1.0,
+            10,
+            10,
+            0.0,
+            0.0,
+            0.0,
+            g,
+        )
+        .unwrap();
+        let mut scene = Scene::new(
+            IntegrationConfiguration::new(10, 20.0, 0.01, 1e-8),
+            Objects::new(g),
+            TextureData {
+                celestial_map: Arc::new(BlackBodyMapper::new(0.0)),
+            },
+            g,
+            camera,
+            false,
+            0.0,
+        );
+        scene.star_catalog = Some(StarCatalog {
+            stars: Octree::new(
+                directions
+                    .into_iter()
+                    .enumerate()
+                    .map(|(id, direction)| Star {
+                        source_id: id as _,
+                        direction,
+                        g_mag: 0.0,
+                        temperature: 5000.0,
+                        emission_xyz: CIETristimulus::new(1.0, 1.0, 1.0, 1.0),
+                    })
+                    .collect(),
+            ),
+        });
+        Raytracer::new(scene, ToneMappingMethod::Reinhard, 1.0)
+    }
+
+    #[test]
+    fn gr3_tiny_rotated_polygons_keep_stars_in_every_fan_wedge() {
+        let g = EuclideanSpace::new();
+        let centre = Vector3::<f64>::new(1.0, 2.0, 3.0).normalize();
+        let x = centre.cross(&Vector3::z()).normalize();
+        let y = centre.cross(&x).normalize();
+        for d in [1e-6_f64, 1e-9] {
+            let direction = |u: f64, v: f64| (centre + d * u * x + d * v * y).normalize();
+            let mut poly = [
+                direction(-1.0, -1.0),
+                direction(1.0, -1.0),
+                direction(1.0, 1.0),
+                direction(-1.0, 1.0),
+            ];
+            // One star strictly inside each fan wedge, plus a background star
+            // that must not be gathered. Avoid edges and the centroid.
+            let renderer = renderer(
+                &g,
+                vec![
+                    direction(0.2, -0.6),
+                    direction(0.6, 0.2),
+                    direction(-0.2, 0.6),
+                    direction(-0.6, -0.2),
+                    -centre,
+                ],
+            );
+            for _ in 0..2 {
+                let (flux, footprint, signed_area) = renderer.gather_polygon(&poly, 1.0);
+                assert_eq!(flux, Vector3::repeat(4.0), "d={d}");
+                approx::assert_relative_eq!(footprint, 4.0 * d * d, max_relative = 1e-5);
+                approx::assert_relative_eq!(signed_area.abs(), footprint, max_relative = 1e-12);
+                poly.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn gr3_degenerate_polygon_fans_do_not_collect_unrelated_stars() {
+        let g = EuclideanSpace::new();
+        let renderer = renderer(&g, vec![Vector3::z(), -Vector3::z(), Vector3::x()]);
+        for poly in [
+            vec![],
+            vec![Vector3::z(); 4],
+            vec![Vector3::x(), -Vector3::x()],
+            vec![Vector3::new(f64::NAN, 0.0, 1.0); 3],
+        ] {
+            assert_eq!(
+                renderer.gather_polygon(&poly, 1.0),
+                (Vector3::zeros(), 0.0, 0.0)
+            );
+        }
+        let poly = [
+            Vector3::new(-0.1, -0.1, 1.0).normalize(),
+            Vector3::new(0.1, -0.1, 1.0).normalize(),
+            Vector3::new(0.1, 0.1, 1.0).normalize(),
+            Vector3::new(-0.1, 0.1, 1.0).normalize(),
+        ];
+        let expected = renderer.gather_polygon(&poly, 1.0);
+        assert_eq!(expected.0, Vector3::repeat(1.0));
+        assert!(expected.1 > 0.0);
+        let repeated = [
+            poly[0], poly[1], poly[1], poly[2], poly[3], poly[3], poly[0],
+        ];
+        let actual = renderer.gather_polygon(&repeated, 1.0);
+        approx::assert_abs_diff_eq!(actual.0, expected.0, epsilon = 1e-12);
+        approx::assert_abs_diff_eq!(actual.1, expected.1, epsilon = 1e-12);
+        approx::assert_abs_diff_eq!(actual.2, expected.2, epsilon = 1e-12);
     }
 }
