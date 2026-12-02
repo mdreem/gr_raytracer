@@ -369,6 +369,18 @@ impl HasChart for KerrBL {
 }
 
 impl Geometry for KerrBL {
+    fn validate_camera_position(
+        &self,
+        position: &Point<KerrChart>,
+    ) -> Result<(), crate::rendering::camera::CameraError> {
+        // BL's azimuthal basis degenerates at either pole. A tolerance also
+        // catches sin(PI)'s floating-point residual and ill-conditioned nearby frames.
+        if position[2].sin().abs() <= 1e-8 {
+            return Err(crate::rendering::camera::CameraError::PolarBoyerLindquistPosition);
+        }
+        Ok(())
+    }
+
     fn get_tetrad_at(&self, position: &Point<KerrChart>) -> Tetrad<Self::Chart> {
         use crate::geometry::gram_schmidt::gram_schmidt;
         let r = position[1];
@@ -945,6 +957,67 @@ mod tests {
         let kerr_lz = kerr_constants.as_slice()[1].1;
         assert_abs_diff_eq!(kerr_e, e_cart, epsilon = 1e-10);
         assert_abs_diff_eq!(kerr_lz, lz_bl, epsilon = 1e-10);
+    }
+
+    #[test]
+    fn polar_cameras_are_rejected_before_tetrad_construction() {
+        use crate::configuration::CameraVelocityConfig;
+        use crate::rendering::camera::{Camera, CameraError};
+        let g = KerrBL::new(1.0, 0.499, 1e-4);
+        for theta in [
+            0.0,
+            1e-10,
+            std::f64::consts::PI - 1e-10,
+            std::f64::consts::PI,
+        ] {
+            let p = Point::new_boyer_lindquist(0.499, 1.0, 0.0, 5.0, theta, 0.0);
+            let camera = Camera::new(
+                p,
+                g.get_zamo_velocity_at(&p),
+                1.0,
+                11,
+                11,
+                0.0,
+                0.0,
+                0.0,
+                &g,
+            );
+            assert_eq!(
+                camera.unwrap_err(),
+                CameraError::PolarBoyerLindquistPosition
+            );
+            for config in [
+                CameraVelocityConfig::StaticObserver,
+                CameraVelocityConfig::Zamo,
+                CameraVelocityConfig::Explicit {
+                    components: [1.0, 0.0, 0.0, 0.0],
+                },
+            ] {
+                assert!(matches!(
+                    crate::cli::shared::resolve_camera_velocity(&g, &p, &config),
+                    Err(crate::rendering::error::RaytracerError::CameraError(
+                        CameraError::PolarBoyerLindquistPosition
+                    ))
+                ));
+            }
+        }
+        for theta in [1e-6, 1.2, std::f64::consts::PI - 1e-6] {
+            let p = Point::new_boyer_lindquist(0.499, 1.0, 0.0, 5.0, theta, 0.0);
+            assert!(
+                Camera::new(
+                    p,
+                    g.get_zamo_velocity_at(&p),
+                    1.0,
+                    11,
+                    11,
+                    0.0,
+                    0.0,
+                    0.0,
+                    &g
+                )
+                .is_ok()
+            );
+        }
     }
 
     #[test]

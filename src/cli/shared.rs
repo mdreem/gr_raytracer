@@ -67,6 +67,7 @@ pub fn resolve_camera_velocity<G: Geometry>(
     position: &Point<G::Chart>,
     config: &configuration::CameraVelocityConfig,
 ) -> Result<FourVector<G::Chart>, RaytracerError> {
+    geometry.validate_camera_position(position)?;
     match config {
         configuration::CameraVelocityConfig::StaticObserver => {
             Ok(geometry.get_stationary_velocity_at(position))
@@ -790,10 +791,10 @@ fn get_texture_mapper(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::PI;
     use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::spacetimes::kerr::Kerr;
     use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
+    use std::f64::consts::PI;
 
     fn around(x: f64, y: f64, z: f64) -> [Point<CartesianChart>; 3] {
         [

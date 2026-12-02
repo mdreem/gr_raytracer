@@ -11,6 +11,10 @@ use nalgebra::Vector3;
 
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum CameraError {
+    #[error(
+        "Boyer-Lindquist camera is too close to a spin-axis pole; use Kerr (Kerr-Schild) for polar cameras"
+    )]
+    PolarBoyerLindquistPosition,
     #[error("Tetrad is not orthonormal")]
     TetradNotOrthonormal,
 }
@@ -96,6 +100,7 @@ impl<C: CartesianConvertible> Camera<C> {
         psi: f64,
         geometry: &G,
     ) -> Result<Camera<C>, CameraError> {
+        geometry.validate_camera_position(&position)?;
         let original_tetrad = geometry.get_tetrad_at(&position);
 
         let tetrad_validator = TetradValidator::new(geometry);
