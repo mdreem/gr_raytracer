@@ -1,7 +1,7 @@
 //! Star tube subdivision, sky footprints, and flux gathering.
 
-use super::progress::Progress;
 use super::Raytracer;
+use super::progress::Progress;
 use super::tube::SampleTube;
 use crate::geometry::geometry::Geometry;
 use crate::rendering::error::RaytracerError;
@@ -37,6 +37,14 @@ impl Mul<StarCollectionData> for f64 {
             total_g_mag: self * rhs.total_g_mag,
         }
     }
+}
+
+fn camera_tube_directions<G: Geometry>(
+    camera: &crate::rendering::camera::Camera<G::Chart>,
+    geometry: &G,
+    momenta: [&crate::geometry::four_vector::FourVector<G::Chart>; 4],
+) -> [Vector3<f64>; 4] {
+    momenta.map(|momentum| camera.local_direction_of(geometry, momentum))
 }
 
 fn solid_angle_from_vecs(
@@ -207,34 +215,18 @@ impl<'a, G: Geometry> Raytracer<'a, G> {
                 {
                     return Ok(color);
                 }
-                let o_a = sample_tube
-                    .a
-                    .ray
-                    .momentum
-                    .to_cartesian()
-                    .get_spatial_vector()
-                    .normalize();
-                let o_b = sample_tube
-                    .b
-                    .ray
-                    .momentum
-                    .to_cartesian()
-                    .get_spatial_vector()
-                    .normalize();
-                let o_c = sample_tube
-                    .c
-                    .ray
-                    .momentum
-                    .to_cartesian()
-                    .get_spatial_vector()
-                    .normalize();
-                let o_d = sample_tube
-                    .d
-                    .ray
-                    .momentum
-                    .to_cartesian()
-                    .get_spatial_vector()
-                    .normalize();
+                // Project the actual corner photons into the observer's frame,
+                // preserving fractional samples and detecting degenerate input rays.
+                let [o_a, o_b, o_c, o_d] = camera_tube_directions(
+                    &self.scene.camera,
+                    self.scene.geometry,
+                    [
+                        &sample_tube.a.ray.momentum,
+                        &sample_tube.b.ray.momentum,
+                        &sample_tube.c.ray.momentum,
+                        &sample_tube.d.ray.momentum,
+                    ],
+                );
 
                 if self.scene.curved_star_membership {
                     return finite_tube_flux(self.gather_curved(
@@ -642,5 +634,94 @@ impl<'a, G: Geometry> Raytracer<'a, G> {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod local_sky_tests {
+    use super::super::tube::TubeScreenBounds;
+    use super::*;
+    use crate::geometry::four_vector::FourVector;
+    use crate::geometry::geometry::SupportQuantities;
+    use crate::geometry::point::Point;
+    use crate::geometry::spacetimes::{euclidean::EuclideanSpace, kerr::Kerr, kerr_bl::KerrBL};
+    use crate::rendering::camera::Camera;
+    use approx::assert_abs_diff_eq;
+
+    fn check<G: Geometry>(g: &G, p: Point<G::Chart>, u: FourVector<G::Chart>) -> f64 {
+        let camera = Camera::new(p, u, 1.1, 32, 48, 0.2, 0.3, -0.1, g).unwrap();
+        let bounds = TubeScreenBounds {
+            top: 7.25,
+            bottom: 7.75,
+            left: 13.125,
+            right: 13.625,
+        };
+        let momenta = [
+            (bounds.top, bounds.left),
+            (bounds.top, bounds.right),
+            (bounds.bottom, bounds.left),
+            (bounds.bottom, bounds.right),
+        ]
+        .map(|(row, col)| {
+            camera
+                .get_ray_for_offset(7, 13, col - 13.0 + 0.5, row - 7.0 + 0.5)
+                .momentum
+        });
+        let directions = camera_tube_directions(
+            &camera,
+            g,
+            [&momenta[0], &momenta[1], &momenta[2], &momenta[3]],
+        );
+        // Independently check angles against the metric inner product of null
+        // photons. Fractional offsets must remain distinct from integer pixel IDs.
+        let centre = camera.get_ray_for_offset(15, 23, 1.0, 1.0).momentum;
+        let coords = [
+            (bounds.top, bounds.left),
+            (bounds.top, bounds.right),
+            (bounds.bottom, bounds.left),
+            (bounds.bottom, bounds.right),
+        ];
+        for (direction, (row, col)) in directions.iter().zip(coords) {
+            assert_abs_diff_eq!(direction.norm(), 1.0, epsilon = 1e-12);
+            let ray = camera.get_ray_for_offset(7, 13, col - 13.0 + 0.5, row - 7.0 + 0.5);
+            // For past-directed null k=n-u, k.k_c = signature_t*(1-n.n_c).
+            let energy = g.signature()[0] * g.inner_product(&p, &u, &ray.momentum);
+            let centre_energy = g.signature()[0] * g.inner_product(&p, &u, &centre);
+            assert_abs_diff_eq!(energy, -1.0, epsilon = 1e-10);
+            let cosine = 1.0
+                - g.signature()[0] * g.inner_product(&p, &ray.momentum, &centre)
+                    / (energy * centre_energy);
+            assert_abs_diff_eq!(cosine, direction.z, epsilon = 1e-10);
+        }
+        compute_solid_angle(
+            &directions[0],
+            &directions[1],
+            &directions[2],
+            &directions[3],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn fractional_camera_solid_angle_is_invariant_under_boosts_and_curvature() {
+        let flat = EuclideanSpace::new();
+        let p = Point::new_cartesian(0.0, 3.0, 2.0, 5.0);
+        let area = check(&flat, p, FourVector::new(1.0, 0.0, 0.0, 0.0, p));
+        let boosted = check(&flat, p, FourVector::new(1.25, 0.75, 0.0, 0.0, p));
+        assert_abs_diff_eq!(area, boosted, epsilon = 1e-12);
+        let kerr = Kerr::new(1.0, 0.499, 1e-4);
+        let p = Point::new(0.0, 1.2, 0.499, 0.0, kerr.kerr_schild_chart());
+        assert_abs_diff_eq!(
+            area,
+            check(&kerr, p, kerr.get_zamo_velocity_at(&p)),
+            epsilon = 1e-12
+        );
+        let bl = KerrBL::new(1.0, 0.499, 1e-4);
+        let p = Point::new_boyer_lindquist(0.499, 1.0, 0.0, 1.2, std::f64::consts::FRAC_PI_2, 0.0);
+        assert_abs_diff_eq!(
+            area,
+            check(&bl, p, bl.get_zamo_velocity_at(&p)),
+            epsilon = 1e-12
+        );
     }
 }
