@@ -31,11 +31,11 @@ See the [image gallery](https://dreevich.dev/gr_raytracer-gallery/) for more ren
 
 ## Features
 
-- Multi-geometry ray tracing: `Euclidean`, `EuclideanSpherical`, `Schwarzschild`, `Kerr` (Kerr-Schild), and `KerrBL` (Boyer-Lindquist).
+- Multi-geometry ray tracing: `Euclidean`, `EuclideanSpherical`, `Schwarzschild`, `Kerr` (Kerr-Schild), `KerrBL` (Boyer-Lindquist), and `HyperSphere` (the closed static universe R x S^3).
 - Geodesic integration with RKF45; `KerrBL` uses separated equations of motion via Carter's constant (therefore faster than `Kerr`).
 - Relativistic shading effects: gravitational and Doppler redshift plus relativistic beaming.
 - Physically motivated emission: black-body spectrum integration in CIE XYZ.
-- Scene primitives: `Sphere`, `Disc`, Perlin-noise-based `VolumetricDisc`, and `Triangle`.
+- Scene primitives: `Sphere`, `Disc`, Perlin-noise-based `VolumetricDisc`, `Triangle`, and `TriangleMesh` (Wavefront OBJ).
 - Flexible materials and textures: bitmap, checker, and black-body mappers.
 - Image output formats: standard image export plus HDR (`.hdr`).
 - Debug and analysis tools: per-pixel ray export and arbitrary ray-at-position export.
@@ -53,7 +53,9 @@ triangle by more than `flatness_tolerance` (default `1e-4`, relative to their di
 seams between triangles in different home charts open by up to the sum of two such deviations), have a
 vertex near a pole of their home chart, span more than π/2 in azimuth, reach inside the horizon, or touch
 the singular disc of over-extremal Kerr. Kerr-Schild and Cartesian home charts are exactly flat in the
-Cartesian view.
+Cartesian view. On the 3-sphere, which has no flat triangles, the reference is the geodesic triangle through
+the vertices, and the deviation is relative to the radius. A `TriangleMesh` reads the `v`, `vt` and `f`
+lines of an OBJ file and treats each triangle like a `Triangle`.
 
 ## Quick Start
 
@@ -262,6 +264,52 @@ gr_raytracer --width=501 --height=501 --max-steps=1000000 --camera-position=-5,0
 <p align="center">
   <img src="./images/render_kerr_large_a_checker_texture.png" alt="Kerr black hole render with higher spin parameter a equals 0.51" title="Kerr black hole with r_s = 1.0 and a = 0.51">
 </p>
+
+### Inside the 600-cell (3-sphere)
+
+The `HyperSphere` geometry is the static closed universe R x S^3 of radius `radius`. Its Cartesian view
+(camera position, triangle vertices) is the north stereographic chart in units of the radius: the origin is
+the north pole, the unit sphere the equator, and the point at distance `chi` from the north pole in
+direction `n` is at `tan(chi / 2R) n`; the south pole is at infinity. Light runs along great circles, so
+everything the camera sees reappears magnified around the antipode, and a ray that hits nothing returns to
+the camera after a distance of `2 pi R` and shows black.
+
+`scene-definitions/s3-600-cell.toml` puts the camera at the centre of one of the 600 tetrahedral cells of
+the 600-cell, the regular polytope that tiles S^3, drawn as a wireframe of glowing edges with faintly tinted
+faces. Generate the mesh first (572,380 triangles, ~35 MB, git-ignored):
+
+```sh
+uv run scripts/meshes/generate_600_cell.py
+```
+
+Three views from the cell centre, along symmetry axes of the cell (a ray loops once in about 150 steps):
+
+```sh
+# At a face of the cell, and through it at the far vertex of the next cell.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=0.9553 --phi=-0.7854 --config-file scene-definitions/s3-600-cell.toml render --filename=600-cell-face.hdr
+# At a vertex of the cell, where 20 cells meet.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=0.9553 --phi=0.7854 --config-file scene-definitions/s3-600-cell.toml render --filename=600-cell-vertex.hdr
+# At the midpoint of an edge, where 5 cells meet.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --config-file scene-definitions/s3-600-cell.toml render --filename=600-cell-edge.hdr
+```
+
+### The back of your own head (3-sphere)
+
+`scene-definitions/s3-self-portrait.toml` puts the camera at the eye of a figure standing on a small planet
+in S^3, inside a head that is open at the front. Every ray returns to the eye from behind after `2 pi R`, so
+the view is a point reflection of what is behind you: ahead, the back of your head fills the middle, upside
+down, with your shoulders above it and, above those, the far side of the planet, reached by rays that rise
+more than the horizon's dip; the ground ahead is at the bottom. The meshes and textures are committed;
+`scripts/meshes/generate_s3_self_portrait.py` regenerates them and with `--map` previews a view's layout.
+
+```sh
+# Ahead.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --config-file scene-definitions/s3-self-portrait.toml render --filename=self-portrait-forward.hdr
+# Up 30 degrees: the planet overhead between the shoulders.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=0.5236 --phi=-1.5708 --psi=1.5708 --config-file scene-definitions/s3-self-portrait.toml render --filename=self-portrait-up.hdr
+# Ahead, rolled by 180 degrees: the head upright, the planet below it and the ground above.
+gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --psi=3.1416 --config-file scene-definitions/s3-self-portrait.toml render --filename=self-portrait-upright.hdr
+```
 
 ### Kerr spin animation
 

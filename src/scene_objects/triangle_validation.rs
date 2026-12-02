@@ -7,7 +7,7 @@ use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
 use crate::scene_objects::triangles::Triangle;
 use log::{debug, warn};
-use nalgebra::Vector3;
+use nalgebra::{Vector3, Vector4};
 use std::f64::consts::FRAC_PI_2;
 
 /// Default bound on a triangle's relative flatness deviation d / r (see `flatness_deviation`).
@@ -72,9 +72,11 @@ pub struct TriangleValidation {
 /// Measurements of one triangle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TriangleMeasures {
-    /// Flatness deviation d, absolute, in the Cartesian view.
+    /// Flatness deviation d, absolute, in the Cartesian view; on a 3-sphere the geodesic one in
+    /// units of the radius (see `geodesic_flatness_deviation`).
     pub deviation: f64,
-    /// d / r_c, with r_c the centroid's distance from the origin (at least the longest edge).
+    /// d / r_c, with r_c the centroid's distance from the origin (at least the longest edge); on
+    /// a 3-sphere d itself.
     pub relative_deviation: f64,
     pub min_sin_theta: Option<f64>,
     pub azimuth_span: Option<f64>,
@@ -113,6 +115,45 @@ pub fn flatness_deviation<C: GeometryChart>(triangle: &Triangle<C>) -> f64 {
     let home_centroid = cartesian(&((vertices[0] + vertices[1] + vertices[2]) / 3.0), home);
     let centroid = (in_cartesian[0] + in_cartesian[1] + in_cartesian[2]) / 3.0;
     deviation.max((home_centroid - centroid).norm())
+}
+
+/// The flatness deviation where space is a round 3-sphere (see
+/// `Geometry::unit_three_sphere_embedding`), which has no flat triangles to compare with: the
+/// largest chordal distance, on the unit 3-sphere in R^4, between the home-chart midpoint of an
+/// edge (or the centroid) and the geodesic one, the normalised mean of the edge's (the
+/// triangle's) vertices. In units of the radius, like the Cartesian view of `HyperSphere`.
+///
+/// The geodesic triangle through the vertices is the one that great-circle edges, and a face of
+/// a polytope inscribed in the sphere, bound. As in flat space the deviation scales with the
+/// square of the edge length, so subdividing a geodesic triangle (normalising a barycentric grid
+/// of the flat triangle in R^4 onto the sphere) brings it below any tolerance. `None` where space
+/// is not a 3-sphere.
+pub fn geodesic_flatness_deviation<G: Geometry>(
+    geometry: &G,
+    triangle: &Triangle<G::Chart>,
+) -> Option<f64> {
+    let home = triangle.home_chart();
+    let vertices = triangle.vertices();
+    let on_sphere = |v: &Vector3<f64>| {
+        geometry.unit_three_sphere_embedding(&Point::new(0.0, v[0], v[1], v[2], home))
+    };
+    let embedded = [
+        on_sphere(&vertices[0])?,
+        on_sphere(&vertices[1])?,
+        on_sphere(&vertices[2])?,
+    ];
+    let mut deviation: f64 = 0.0;
+    for indices in [&[0, 1][..], &[1, 2], &[2, 0], &[0, 1, 2]] {
+        let n = indices.len() as f64;
+        let home_mean = indices.iter().map(|&i| vertices[i]).sum::<Vector3<f64>>() / n;
+        let geodesic = indices
+            .iter()
+            .map(|&i| embedded[i])
+            .sum::<Vector4<f64>>()
+            .normalize();
+        deviation = deviation.max((on_sphere(&home_mean)? - geodesic).norm());
+    }
+    Some(deviation)
 }
 
 /// Smallest distance from the z-axis at which the triangle, flat in the Cartesian view through
@@ -177,7 +218,14 @@ pub fn measure<G: Geometry>(geometry: &G, triangle: &Triangle<G::Chart>) -> Tria
         .iter()
         .map(|&(i, j)| (in_cartesian[i] - in_cartesian[j]).norm())
         .fold(0.0, f64::max);
-    let deviation = flatness_deviation(triangle);
+    // On a 3-sphere the deviation is already relative to its radius.
+    let (deviation, relative_deviation) = match geodesic_flatness_deviation(geometry, triangle) {
+        Some(deviation) => (deviation, deviation),
+        None => {
+            let deviation = flatness_deviation(triangle);
+            (deviation, deviation / centroid.norm().max(longest_edge))
+        }
+    };
 
     let min_sin_theta = home.polar_angle_index().map(|index| {
         vertices
@@ -211,7 +259,7 @@ pub fn measure<G: Geometry>(geometry: &G, triangle: &Triangle<G::Chart>) -> Tria
 
     TriangleMeasures {
         deviation,
-        relative_deviation: deviation / centroid.norm().max(longest_edge),
+        relative_deviation,
         min_sin_theta,
         azimuth_span,
         inside_horizon,
@@ -297,8 +345,9 @@ impl TriangleValidation {
         };
         report(
             &self.flatness,
-            "deviate from flat in the Cartesian view beyond their flatness tolerance \
-             (seams between home charts open by up to the sum of two deviations)",
+            "deviate from flat in the Cartesian view (from geodesic, on a 3-sphere) beyond \
+             their flatness tolerance (seams between home charts open by up to the sum of two \
+             deviations)",
             "relative deviation",
             self.flatness_refinement
                 .map(|f| format!("; subdivide its edges by about {f:.1}"))
@@ -558,5 +607,106 @@ mod tests {
             &[(triangle, DEFAULT_FLATNESS_TOLERANCE)],
         );
         assert!(!validation.has_warnings());
+    }
+
+    /// Points of the unit 3-sphere at the given angles from the north pole: a regular geodesic
+    /// triangle with edges of `edge` radians around the point at `distance` from the pole.
+    fn geodesic_triangle(distance: f64, edge: f64) -> [Vector4<f64>; 3] {
+        let centre = Vector4::new(distance.cos(), distance.sin(), 0.0, 0.0);
+        // Orthonormal tangent directions at the centre.
+        let (e1, e2) = (
+            Vector4::new(0.0, 0.0, 1.0, 0.0),
+            Vector4::new(0.0, 0.0, 0.0, 1.0),
+        );
+        let circumradius = (edge / 2.0).sin().asin() / (std::f64::consts::PI / 3.0).sin();
+        [0.0, 2.0, 4.0].map(|k: f64| {
+            let angle = k * std::f64::consts::PI / 3.0 + 0.3;
+            let direction = angle.cos() * e1 + angle.sin() * e2;
+            circumradius.cos() * centre + circumradius.sin() * direction
+        })
+    }
+
+    /// The triangle through the given points of the unit 3-sphere, flat in its automatic
+    /// stereographic chart.
+    fn stereographic_triangle(
+        points: [Vector4<f64>; 3],
+    ) -> Triangle<crate::geometry::atlases::stereographic::StereographicChart> {
+        use crate::geometry::atlases::stereographic::StereographicChart::{
+            WithNorthPole, WithSouthPole,
+        };
+        let centroid: Vector4<f64> = points.iter().sum();
+        let chart = if centroid[0] >= 0.0 {
+            WithNorthPole
+        } else {
+            WithSouthPole
+        };
+        let sign = if chart == WithNorthPole { 1.0 } else { -1.0 };
+        Triangle::new(points.map(|x| {
+            let u = Vector3::new(x[1], x[2], x[3]) / (1.0 + sign * x[0]);
+            Point::new(0.0, u[0], u[1], u[2], chart)
+        }))
+        .unwrap()
+    }
+
+    /// On the 3-sphere triangles are compared with geodesic triangles, relative to the radius:
+    /// the deviation of a coordinate-flat triangle scales with the square of its size, so coarse
+    /// triangles warn and subdivided ones pass, in both charts.
+    #[test]
+    fn three_sphere_triangles_are_compared_with_geodesic_triangles() {
+        use crate::geometry::spacetimes::hypersphere::HyperSphere;
+        let geometry = HyperSphere { radius: 3.0 };
+        for distance in [0.4, 1.3, 2.2, 2.9] {
+            let coarse = stereographic_triangle(geodesic_triangle(distance, 0.6));
+            let d = geodesic_flatness_deviation(&geometry, &coarse).unwrap();
+            let half = stereographic_triangle(geodesic_triangle(distance, 0.3));
+            let ratio = d / geodesic_flatness_deviation(&geometry, &half).unwrap();
+            println!("distance {distance}: d = {d:e}, halving divides it by {ratio}");
+            assert!((3.5..4.5).contains(&ratio));
+            let measures = measure(&geometry, &coarse);
+            assert_eq!(measures.deviation, d);
+            assert_eq!(measures.relative_deviation, d);
+
+            let validation = validate(&geometry, &[(coarse, DEFAULT_FLATNESS_TOLERANCE)]);
+            assert_eq!(validation.flatness.failures, 1);
+            let fine = stereographic_triangle(geodesic_triangle(distance, 0.01));
+            assert!(!validate(&geometry, &[(fine, DEFAULT_FLATNESS_TOLERANCE)]).has_warnings());
+        }
+    }
+
+    /// The geodesic deviation is the distance on the sphere from the geodesic edge: sampling
+    /// the coordinate-straight edges densely finds the same maximum at the midpoints.
+    #[test]
+    fn geodesic_deviation_matches_the_sampled_distance_from_the_great_circles() {
+        use crate::geometry::spacetimes::hypersphere::{HyperSphere, unit_embedding};
+        let geometry = HyperSphere { radius: 1.0 };
+        let triangle = stereographic_triangle(geodesic_triangle(1.0, 0.5));
+        let (home, v) = (triangle.home_chart(), triangle.vertices());
+        let embed = |u: Vector3<f64>| unit_embedding(&Point::new(0.0, u[0], u[1], u[2], home));
+        let mut sampled: f64 = 0.0;
+        for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+            let (a, b) = (embed(v[i]), embed(v[j]));
+            // The great circle through a and b is the unit circle of the plane they span: the
+            // nearest point of it is the normalised projection onto that plane.
+            let e1 = a;
+            let e2 = (b - a.dot(&b) * a).normalize();
+            for k in 0..=1000 {
+                let p = embed(v[i] + (k as f64 / 1000.0) * (v[j] - v[i]));
+                let in_plane = p.dot(&e1) * e1 + p.dot(&e2) * e2;
+                sampled = sampled.max((p - in_plane.normalize()).norm());
+            }
+        }
+        let d = geodesic_flatness_deviation(&geometry, &triangle).unwrap();
+        println!("d = {d:e}, sampled edge deviation {sampled:e}");
+        assert!(d >= 0.999 * sampled && d < 1.5 * sampled);
+    }
+
+    #[test]
+    fn flat_spaces_have_no_geodesic_reference() {
+        let kerr = Kerr::new(1.0, 0.5, 1e-4);
+        let triangle = triangle_in(
+            kerr.kerr_schild_chart(),
+            around(Vector3::new(4.0, 3.0, 0.5), 1.0),
+        );
+        assert_eq!(geodesic_flatness_deviation(&kerr, &triangle), None);
     }
 }

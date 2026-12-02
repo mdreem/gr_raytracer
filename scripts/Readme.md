@@ -11,6 +11,7 @@ Run commands from the repository root.
 scripts/
   animate-rays/           # Manim scene + config for ray animations
   gaia/                   # Gaia DR3 star-catalogue download helper
+  meshes/                 # Triangle-mesh generators (600-cell on the 3-sphere)
   plotting/               # Trajectory and direction plotting tools
   rays/                   # Ray export scripts
   rendering/              # Camera paths, frame rendering, movie/Kerr batch generation

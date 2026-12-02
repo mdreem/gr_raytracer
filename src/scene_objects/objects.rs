@@ -8,7 +8,7 @@ use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
 use crate::rendering::light::redshift::{RayFrequencyData, RedshiftComputer};
 use crate::rendering::texture::TemperatureData;
-use crate::scene_objects::hittable::{ColorComputationData, Hittable, Segment};
+use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
 
 /// Build the integration `Step` at the exact object intersection: the position
 /// is the already-solved intersection point (exact, not interpolated), and the
@@ -49,6 +49,11 @@ fn step_at_intersection<C: CartesianConvertible>(
     }
 }
 
+/// Hits closer than this along a segment, in segment parameter, are one hit.
+const SAME_HIT: f64 = 1e-9;
+/// Bound on the hits looked for within one segment.
+const MAX_HITS_PER_SEGMENT: usize = 16;
+
 pub struct Objects<'a, G: Geometry> {
     geometry: &'a G,
     objects: Vec<Box<dyn Hittable<G::Chart>>>,
@@ -66,6 +71,8 @@ impl<'a, G: Geometry> Objects<'a, G> {
         self.objects.push(hittable);
     }
 
+    /// The colour of the nearest hit along the segment from `y_start` to `y_end`, if any.
+    #[cfg(test)]
     pub fn intersects(
         &self,
         y_start: &Step<G::Chart>,
@@ -73,6 +80,42 @@ impl<'a, G: Geometry> Objects<'a, G> {
         frequency: &RayFrequencyData,
         remaining_steps: &[Step<G::Chart>],
     ) -> Result<Option<Radiance>, RaytracerError> {
+        Ok(self
+            .hits(y_start, y_end, frequency, remaining_steps, 1)?
+            .pop())
+    }
+
+    /// The colours of all hits along the segment from `y_start` to `y_end`, nearest first.
+    ///
+    /// The step size can be rather large, so several surfaces may lie within one segment: after
+    /// each hit the objects are searched again beyond it, until a hit is opaque. Hits less than
+    /// `SAME_HIT` apart along the segment count once, such as those of a ray through the edge
+    /// two triangles of a mesh share.
+    pub fn intersections(
+        &self,
+        y_start: &Step<G::Chart>,
+        y_end: &Step<G::Chart>,
+        frequency: &RayFrequencyData,
+        remaining_steps: &[Step<G::Chart>],
+    ) -> Result<Vec<Radiance>, RaytracerError> {
+        self.hits(
+            y_start,
+            y_end,
+            frequency,
+            remaining_steps,
+            MAX_HITS_PER_SEGMENT,
+        )
+    }
+
+    /// The colours of the first `max_hits` hits along the segment, nearest first.
+    fn hits(
+        &self,
+        y_start: &Step<G::Chart>,
+        y_end: &Step<G::Chart>,
+        frequency: &RayFrequencyData,
+        remaining_steps: &[Step<G::Chart>],
+        max_hits: usize,
+    ) -> Result<Vec<Radiance>, RaytracerError> {
         // Right after a chart switch the two ends of a segment are in different charts. Express
         // the start in the end's chart, so that objects interpolate within one chart.
         let aligned_start;
@@ -84,46 +127,58 @@ impl<'a, G: Geometry> Objects<'a, G> {
         };
 
         let redshift_computer = RedshiftComputer::new(self.geometry);
-        let mut resulting_color = None;
-        let mut nearest_s = f64::INFINITY;
-
         let segment = Segment::new(y_start, y_end, self.geometry);
+        let mut colors = Vec::new();
+        let mut after = f64::NEG_INFINITY;
+        while colors.len() < max_hits {
+            // The object hit nearest along the segment wins; the first one given on ties.
+            let mut nearest = None;
+            for hittable in &self.objects {
+                if let Some(intersection_data) =
+                    hittable.intersects_after(&segment, self.geometry, after)
+                    && nearest
+                        .as_ref()
+                        .is_none_or(|(_, nearest): &(_, Intersection<_>)| {
+                            intersection_data.s < nearest.s
+                        })
+                {
+                    nearest = Some((hittable, intersection_data));
+                }
+            }
+            let Some((hittable, intersection_data)) = nearest else {
+                break;
+            };
+            after = intersection_data.s + SAME_HIT;
 
-        // The step size can be rather large, so several objects may be hit within one segment:
-        // the one nearest along the segment wins.
-        for hittable in &self.objects {
-            if let Some(intersection_data) = hittable.intersects(&segment, self.geometry)
-                && intersection_data.s < nearest_s
-            {
-                nearest_s = intersection_data.s;
-                // Exact atlas transition, not via the Cartesian view.
-                let hit_point = intersection_data.intersection_point;
-                let intersection_point = hit_point
-                    .chart
-                    .transition_point(&hit_point, y_start.x.chart);
-                let intersection_step =
-                    step_at_intersection(y_start, y_end, intersection_point, intersection_data.s);
-                let emitter_energy =
-                    hittable.energy_of_emitter(self.geometry, &intersection_step)?;
-                let redshift = redshift_computer
-                    .compute_redshift_from_energies(emitter_energy, frequency.observer_energy);
-                let temperature =
-                    hittable.temperature_of_emitter(&intersection_point, self.geometry)?;
+            // Exact atlas transition, not via the Cartesian view.
+            let hit_point = intersection_data.intersection_point;
+            let intersection_point = hit_point
+                .chart
+                .transition_point(&hit_point, y_start.x.chart);
+            let intersection_step =
+                step_at_intersection(y_start, y_end, intersection_point, intersection_data.s);
+            let emitter_energy = hittable.energy_of_emitter(self.geometry, &intersection_step)?;
+            let redshift = redshift_computer
+                .compute_redshift_from_energies(emitter_energy, frequency.observer_energy);
+            let temperature =
+                hittable.temperature_of_emitter(&intersection_point, self.geometry)?;
 
-                let color_computation_data = ColorComputationData {
-                    uv: intersection_data.uv,
-                    temperature_data: TemperatureData {
-                        redshift,
-                        temperature,
-                    },
-                    frequency: *frequency,
-                    remaining_steps,
-                };
-                resulting_color =
-                    Some(hittable.color_at_uv(&color_computation_data, self.geometry)?);
+            let color_computation_data = ColorComputationData {
+                uv: intersection_data.uv,
+                temperature_data: TemperatureData {
+                    redshift,
+                    temperature,
+                },
+                frequency: *frequency,
+                remaining_steps,
+            };
+            let color = hittable.color_at_uv(&color_computation_data, self.geometry)?;
+            colors.push(color);
+            if color.opacity() >= 1.0 {
+                break;
             }
         }
-        Ok(resulting_color)
+        Ok(colors)
     }
 }
 
@@ -345,6 +400,49 @@ mod tests {
             intersection.uv.v,
             intersection.s,
         ))
+    }
+
+    /// Within one step, hits behind a partly transparent one are composited too, nearest
+    /// first, up to the first opaque one; `intersects` keeps reporting only the nearest.
+    #[test]
+    fn hits_behind_transparent_ones_within_a_step_are_found() {
+        use crate::scene_objects::triangles::{Triangle, TriangleMesh};
+        let geometry = EuclideanSpace::new();
+        let panels = |zs: &[f64], alpha: u8| -> Box<dyn Hittable<CartesianChart>> {
+            let triangles = zs
+                .iter()
+                .map(|&z| {
+                    Triangle::new([
+                        Point::new_cartesian(0.0, -1.0, -1.0, z),
+                        Point::new_cartesian(0.0, 2.0, -1.0, z),
+                        Point::new_cartesian(0.0, -1.0, 2.0, z),
+                    ])
+                    .unwrap()
+                })
+                .collect();
+            let color = Color::new(200, 100, 50, alpha);
+            let texture = Arc::new(CheckerMapper::new(0.0, 1.0, 1.0, color, color));
+            Box::new(TriangleMesh::new(triangles, texture, 0.0).unwrap())
+        };
+        let mut objects = Objects::new(&geometry);
+        // Given out of order, two of them in one mesh: the hits come nearest first all the same.
+        objects.add_object(panels(&[7.0], 255));
+        objects.add_object(panels(&[5.0, 3.0], 128));
+        objects.add_object(panels(&[8.0], 255));
+        let (start, end) = chord(CartesianChart::Cartesian, [0.1, 0.2, 0.0], [0.1, 0.2, 10.0]);
+        let hits = objects
+            .intersections(&start, &end, &unit_frequency(), &[])
+            .unwrap();
+        let opacities: Vec<f64> = hits.iter().map(|hit| hit.opacity()).collect();
+        assert_eq!(opacities.len(), 3, "{opacities:?}");
+        assert_abs_diff_eq!(opacities[0], 128.0 / 255.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(opacities[1], 128.0 / 255.0, epsilon = 1e-12);
+        assert_eq!(opacities[2], 1.0);
+        let nearest = objects
+            .intersects(&start, &end, &unit_frequency(), &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(nearest, hits[0]);
     }
 
     /// A straight step between two points of the Cartesian view, expressed in `chart`.

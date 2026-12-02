@@ -1,6 +1,6 @@
 pub mod debug;
-use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::coordinates::chart::Chart;
+use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
 use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
@@ -200,14 +200,14 @@ impl<C: CartesianConvertible> Camera<C> {
 
 #[cfg(test)]
 mod tests {
-    use crate::geometry::coordinates::conversion::CartesianConvertible;
     use crate::geometry::atlases::kerr::KerrChart;
-    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
-    use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
+    use crate::geometry::coordinates::conversion::CartesianConvertible;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::geometry::{InnerProduct, Signature};
-    use crate::geometry::spacetimes::kerr::Kerr;
     use crate::geometry::point::Point;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
+    use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
+    use crate::geometry::spacetimes::kerr::Kerr;
     use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
     use crate::geometry::spherical_coordinates_helper::{
         cartesian_to_spherical, spherical_to_cartesian,
@@ -478,9 +478,9 @@ mod tests {
     /// everywhere else; otherwise the image would be mirrored at those points.
     #[test]
     fn handedness_fallback_matches_the_measured_tetrad_handedness() {
+        use crate::geometry::atlases::spherical::SphericalChart;
         use crate::geometry::coordinates::chart::Chart;
         use crate::geometry::coordinates::spherical::RotatedSpherical;
-        use crate::geometry::atlases::spherical::SphericalChart;
         use crate::geometry::spacetimes::kerr_bl::KerrBL;
 
         let spherical_points = [(12.0, 1.1, 0.4), (7.0, 2.5, -2.0), (30.0, 0.3, 3.0)];
@@ -531,6 +531,25 @@ mod tests {
                 measured_handedness(&kerr_bl, &p),
                 p.chart.tetrad_handedness_fallback(),
                 "KerrBL, {p:?}"
+            );
+        }
+
+        use crate::geometry::atlases::stereographic::StereographicChart::{
+            WithNorthPole, WithSouthPole,
+        };
+        let hypersphere = crate::geometry::spacetimes::hypersphere::HyperSphere { radius: 2.0 };
+        // The origin of the south chart, the south pole, is at infinity in the Cartesian view.
+        for (chart, (x, y, z)) in [
+            (WithNorthPole, (0.0, 0.0, 0.0)),
+            (WithNorthPole, (0.3, -1.2, 0.8)),
+            (WithSouthPole, (0.3, -1.2, 0.8)),
+            (WithSouthPole, (-1.5, 0.4, 1.1)),
+        ] {
+            let p = Point::new(0.0, x, y, z, chart);
+            assert_eq!(
+                measured_handedness(&hypersphere, &p),
+                chart.tetrad_handedness_fallback(),
+                "HyperSphere, {p:?}"
             );
         }
     }

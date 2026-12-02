@@ -115,6 +115,17 @@ pub trait Hittable<C: GeometryChart>: Sync {
         segment: &Segment<C>,
         geometry: &dyn Geometry<Chart = C>,
     ) -> Option<Intersection<C>>;
+    /// The nearest hit beyond the segment parameter `after`, for looking behind a partly
+    /// transparent hit within the same segment. By default only the nearest hit, if beyond.
+    fn intersects_after(
+        &self,
+        segment: &Segment<C>,
+        geometry: &dyn Geometry<Chart = C>,
+        after: f64,
+    ) -> Option<Intersection<C>> {
+        self.intersects(segment, geometry)
+            .filter(|intersection| intersection.s > after)
+    }
     /// Integrated light and background transmittance. Surface implementations
     /// convert straight texture colors here; volumes return their marched light.
     fn color_at_uv(

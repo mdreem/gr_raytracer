@@ -256,11 +256,18 @@ pub enum GeometryType {
         a: f64,
         horizon_epsilon: f64,
     },
+    /// The static closed universe R x S^3 of radius `radius`. The Cartesian view (camera
+    /// position, triangle vertices) is the north stereographic chart in units of the radius:
+    /// the origin is the north pole, the unit sphere the equator, the south pole at infinity.
+    HyperSphere {
+        radius: f64,
+    },
 }
 
 use crate::geometry::geometry::RenderableGeometry;
 use crate::geometry::spacetimes::euclidean::EuclideanSpace;
 use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
+use crate::geometry::spacetimes::hypersphere::HyperSphere;
 use crate::geometry::spacetimes::kerr::Kerr;
 use crate::geometry::spacetimes::kerr_bl::KerrBL;
 use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
@@ -284,6 +291,7 @@ impl GeometryType {
                 a,
                 horizon_epsilon,
             } => Box::new(KerrBL::new(*radius, *a, *horizon_epsilon)),
+            GeometryType::HyperSphere { radius } => Box::new(HyperSphere { radius: *radius }),
         }
     }
 }
@@ -324,7 +332,9 @@ fn default_disc_flux_scale() -> f64 {
 #[derive(Deserialize, Serialize, Default, Debug, PartialEq, Clone)]
 pub enum HomeChartConfig {
     /// The chart the integrator uses at the triangle's centroid: the geometry's own chart, or for
-    /// rotated spherical atlases the rotation that keeps the triangle away from the poles.
+    /// rotated spherical atlases the rotation that keeps the triangle away from the poles. On the
+    /// 3-sphere the stereographic chart whose origin is nearer: north inside the unit sphere of
+    /// the Cartesian view (the equator), south outside.
     #[default]
     Automatic,
     Cartesian,
@@ -334,6 +344,10 @@ pub enum HomeChartConfig {
     },
     BoyerLindquist,
     KerrSchild,
+    /// Stereographic coordinates of the 3-sphere centred on the north pole, the Cartesian view.
+    StereographicNorth,
+    /// Stereographic coordinates centred on the south pole, the inversion of the north ones.
+    StereographicSouth,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
@@ -376,7 +390,8 @@ pub enum ObjectsConfig {
     ///
     /// Scene setup checks every triangle once and warns (never fails) when it deviates from
     /// the triangle flat in the Cartesian view by more than `flatness_tolerance` relative to its
-    /// distance from the origin (seams between triangles in different home charts open by about
+    /// distance from the origin (on the 3-sphere: from the geodesic triangle, relative to the
+    /// radius; seams between triangles in different home charts open by about
     /// that much), has a vertex near a pole of its home chart, spans more than pi/2 in azimuth,
     /// reaches inside the horizon or touches a naked singular disc.
     Triangle {
@@ -385,6 +400,21 @@ pub enum ObjectsConfig {
         /// Texture coordinates of the vertices; by default (0, 0), (1, 0) and (0, 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uvs: Option<[(f64, f64); 3]>,
+        #[serde(default)]
+        home_chart: HomeChartConfig,
+        texture: TextureConfig,
+        temperature: f64,
+        /// Bound on the relative flatness deviation before scene setup warns; default 1e-4.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flatness_tolerance: Option<f64>,
+    },
+    /// The triangles of a Wavefront OBJ file (`v`, `vt` and `f` lines; polygons are split into
+    /// fans), each one like a `Triangle` with that home chart and material: vertices in the
+    /// Cartesian view, texture coordinates from `vt` where every corner of a face has one.
+    /// Scene setup checks them like configured triangles and warns once per check.
+    TriangleMesh {
+        /// Path of the OBJ file, relative to the working directory.
+        path: String,
         #[serde(default)]
         home_chart: HomeChartConfig,
         texture: TextureConfig,

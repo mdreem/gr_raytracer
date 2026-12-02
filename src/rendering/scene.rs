@@ -230,9 +230,9 @@ impl<'a, G: Geometry> Scene<'a, G> {
             let step = &step_window[1];
 
             let remaining_steps = &steps.steps[window_index..];
-            if let Some(intersection_color) =
+            for intersection_color in
                 self.objects
-                    .intersects(last_step, step, &frequency, remaining_steps)?
+                    .intersections(last_step, step, &frequency, remaining_steps)?
             {
                 intersections.push(intersection_color);
                 let alpha = intersection_color.opacity();
@@ -349,8 +349,8 @@ pub mod test_scene {
     use crate::geometry::geometry::Geometry;
     use crate::geometry::point::Point;
     use crate::rendering::camera::Camera;
-    use crate::rendering::light::color::{Color, srgb_to_xyz};
     use crate::rendering::error::RaytracerError;
+    use crate::rendering::light::color::{Color, srgb_to_xyz};
     use crate::rendering::scene::{IntegrationConfiguration, Scene, TextureData};
     use crate::rendering::texture::CheckerMapper;
     use crate::scene_objects;
@@ -484,10 +484,10 @@ pub mod test_scene {
 
 #[cfg(test)]
 mod tests {
-    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
-    use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::point::Point;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
+    use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
     use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
     use crate::geometry::spherical_coordinates_helper::cartesian_to_spherical;
     use crate::rendering::camera::Camera;
@@ -752,7 +752,10 @@ mod tests {
         let sample = scene.color_of_ray(&ray).unwrap();
 
         assert_eq!(sample.ray_class, RayClass::Captured);
-        assert_eq!(sample.color, crate::rendering::light::radiance::Radiance::BLACK);
+        assert_eq!(
+            sample.color,
+            crate::rendering::light::radiance::Radiance::BLACK
+        );
     }
 
     #[test]

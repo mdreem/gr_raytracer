@@ -20,4 +20,11 @@ pub trait Atlas: Chart {
     fn best_chart(&self, position: &Point<Self>) -> Self;
     fn transition_point(&self, position: &Point<Self>, to: Self) -> Point<Self>;
     fn transition_four_vector(&self, vector: &FourVector<Self>, to: Self) -> FourVector<Self>;
+    /// Whether the step from `start` to `end`, both in this chart, can be carried into `to` and
+    /// intersected there as a cubic (see `Segment::in_chart`): false where it passes so close to
+    /// a point that `to` sends to infinity that the transitioned curve is meaningless. Objects
+    /// defined in `to` skip such steps, which they can because they keep away from that point.
+    fn carries_segment(&self, _start: &Point<Self>, _end: &Point<Self>, _to: Self) -> bool {
+        true
+    }
 }

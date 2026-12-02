@@ -1,0 +1,40 @@
+# Inside the 600-cell: the regular polytope that tiles the 3-sphere with 600
+# tetrahedra, seen from the centre of one of them. Its 1200 faces are drawn as
+# a wireframe: glowing bands along the 720 edges over a faint blue tint that
+# dims far edges like fog. Light runs along great circles, so the lattice
+# fills every direction, rays from the camera reconverge at the antipode
+# (the far side appears magnified all around), and a ray returns to the
+# camera after 2 pi R. Rays that meet no edge band in that loop show the
+# accumulated tint over black.
+#
+# The mesh is generated (~35 MB, git-ignored):
+#   uv run scripts/meshes/generate_600_cell.py
+# Its vertices are in the Cartesian view of the 3-sphere, the north
+# stereographic chart in units of the radius, so it fits any radius. The cell
+# centre is the origin of the view: use --camera-position=0,0,0. Views along
+# the cell's symmetry axes (see the README for the full commands):
+#   at a face:              --theta=0.9553 --phi=-0.7854
+#   at a vertex:            --theta=0.9553 --phi=0.7854
+#   at an edge's midpoint:  --theta=0 (the default)
+celestial_temperature = 0.0
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+# Adaptive sampling with 2x2 strata: enough to antialias mesh edges and texture stripes,
+# at a quarter of the default 4x4's cost.
+[adaptive_sampling]
+samples_per_axis = 2
+
+[geometry_type.HyperSphere]
+radius = 1.0
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "data/600-cell.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/600-cell-wireframe.png"
