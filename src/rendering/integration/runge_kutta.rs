@@ -77,7 +77,7 @@ const MAX_RETRY_STEP: i32 = 100;
 /// generally) instead of this constant.
 const H_MAX: f64 = 1.0;
 /// Lower bound on a single step. If the controller demands a smaller step,
-/// we accept whatever solution is at hand rather than spinning to
+/// we accept a finite solution at hand rather than spinning to
 /// MAX_RETRY_STEP and aborting the entire ray.
 const H_MIN: f64 = 1e-12;
 /// Multiplicative cap when growing h between successful steps. Prevents
@@ -207,6 +207,21 @@ where
     for _i in 0..MAX_RETRY_STEP {
         let (y_new, truncation_error, derivative_start) = rkf45_step(y, t, h_cur, f);
 
+        // NaN comparisons do not reject a trial; check finiteness explicitly
+        // before the error controller or the finite-error H_MIN fallback.
+        if !truncation_error.is_finite()
+            || !y_new.iter().all(|v| v.is_finite())
+            || !derivative_start.iter().all(|v| v.is_finite())
+        {
+            if h_cur <= H_MIN {
+                return Err(RaytracerError::IntegrationError(
+                    IntegrationError::NonFiniteStep,
+                ));
+            }
+            h_cur = (h_cur / 2.0).max(H_MIN);
+            continue;
+        }
+
         // Compute the proposed next step. Guard against truncation_error == 0
         // (which would otherwise make h_new = +inf) and clamp the proposal so
         // the controller cannot grow the step without bound on easy regions.
@@ -257,6 +272,50 @@ mod tests {
     use approx::assert_abs_diff_eq;
     use nalgebra::{Const, OVector, Vector2};
     use std::cell::Cell;
+
+    struct NonFiniteBeyond {
+        boundary: f64,
+        value: f64,
+    }
+
+    impl OdeFunction<Const<2>> for NonFiniteBeyond {
+        fn apply(&self, t: f64, _: &Vector2<f64>) -> Vector2<f64> {
+            Vector2::repeat(if t > self.boundary { self.value } else { 1.0 })
+        }
+    }
+
+    #[test]
+    fn nonfinite_trials_shrink_until_finite() {
+        for value in [f64::NAN, f64::INFINITY] {
+            let ode = NonFiniteBeyond {
+                boundary: 0.3,
+                value,
+            };
+            let step = rkf45(&Vector2::zeros(), 0.0, 1.0, 1e-9, &ode).unwrap();
+            assert_eq!(step.h_taken, 0.25);
+            assert_abs_diff_eq!(step.state, Vector2::repeat(0.25), epsilon = 1e-14);
+            assert!(step.h_next.is_finite());
+        }
+    }
+
+    #[test]
+    fn nonfinite_trials_fail_at_minimum_step() {
+        for value in [f64::NAN, f64::INFINITY] {
+            for h in [1.0, super::H_MIN] {
+                let ode = NonFiniteBeyond {
+                    boundary: -1.0,
+                    value,
+                };
+                let result = rkf45(&Vector2::zeros(), 0.0, h, 1e-9, &ode);
+                assert!(matches!(
+                    result,
+                    Err(crate::rendering::error::RaytracerError::IntegrationError(
+                        crate::rendering::integration::integrator::IntegrationError::NonFiniteStep
+                    ))
+                ));
+            }
+        }
+    }
 
     struct SimpleEquation {}
 
