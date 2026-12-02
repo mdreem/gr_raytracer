@@ -31,7 +31,7 @@ See the [image gallery](https://dreevich.dev/gr_raytracer-gallery/) for more ren
 
 ## Features
 
-- Multi-geometry ray tracing: `Euclidean`, `EuclideanSpherical`, `Schwarzschild`, `Kerr` (Kerr-Schild), `KerrBL` (Boyer-Lindquist), `HyperSphere` (the closed static universe R x S^3), `FlatQuotient` (flat closed universes: the 3-torus, the half-turn space and a non-orientable one), `SphericalQuotient` (the Poincare dodecahedral space, the quaternionic space and lens spaces), `Hyperbolic` (the open universe R x H^3), and `HyperbolicQuotient` (the Seifert-Weber space).
+- Multi-geometry ray tracing: `Euclidean`, `EuclideanSpherical`, `Schwarzschild`, `Kerr` (Kerr-Schild), `KerrBL` (Boyer-Lindquist), `HyperSphere` (the closed static universe R x S^3), `FlatQuotient` (flat closed universes: the 3-torus, the half-turn space and a non-orientable one), `SphericalQuotient` (the Poincare dodecahedral space, the quaternionic space and lens spaces), `Hyperbolic` (the open universe R x H^3), and `HyperbolicQuotient` (the Seifert-Weber space, and the kaleidoscope of right-angled dodecahedra).
 - Geodesic integration with RKF45; `KerrBL` uses separated equations of motion via Carter's constant (therefore faster than `Kerr`).
 - Relativistic shading effects: gravitational and Doppler redshift plus relativistic beaming.
 - Physically motivated emission: black-body spectrum integration in CIE XYZ.
@@ -439,6 +439,36 @@ gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-a
 # The Seifert-Weber space, from the eye above the planet.
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,-0.393344,0 --config-file scene-definitions/seifert-weber-self-portrait.toml render --filename=seifert-weber-forward.hdr
 gr_raytracer --width=640 --height=640 --max-steps=2000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,-0.393344,0 --theta=0.9009 --phi=-0.3365 --psi=0.2139 --config-file scene-definitions/seifert-weber-self-portrait.toml render --filename=seifert-weber-diagonal.hdr
+```
+
+### Right-angled dodecahedra and a hyperbolic floor
+
+`RightAngledDodecahedra` is the regular hyperbolic dodecahedron with dihedral angles of 90 degrees (inradius
+0.8085 R, edges 1.0613 R) with every face a mirror: its mirror images are the cells of the honeycomb {5,3,4}, eight around each
+vertex, as cubes tile flat space; in flat space a dodecahedron's faces meet at 116.6 degrees and dodecahedra
+leave gaps. `scene-definitions/right-angled-honeycomb.toml` draws the cell's edges and vertices, each cell
+holding only the quarter of each edge tube and the eighth of each vertex ball between its mirrors, so no surface
+lies in two copies at once (`scripts/meshes/generate_right_angled_honeycomb.py`).
+`scene-definitions/right-angled-lattice.toml` puts rods from the cell's centre through its faces: they form the
+dual honeycomb {4,3,5} of cubes, five around each edge where flat space has four
+(`scripts/meshes/generate_domain_lattice.py --space right-angled`).
+
+`scene-definitions/hyperbolic-floor.toml` stands the figure on the plane y = 0 of `Hyperbolic`, tiled by
+right-angled pentagons, four around each vertex, with copies of the figure 1.3 to 4.8 R along the floor. The
+plane is a flat disc in the Poincare ball; seen from above it the floor's edge lies below the horizon, and from
+higher up the whole endless floor is a disc in the sky. `scripts/meshes/generate_hyperbolic_floor.py`
+regenerates its meshes and textures (about 65 MB, not checked in).
+
+```sh
+# The honeycomb through a face of the cell, and towards a corner where eight cells meet.
+gr_raytracer --width=640 --height=640 --max-steps=20000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --config-file scene-definitions/right-angled-honeycomb.toml render --filename=right-angled-honeycomb-face.hdr
+gr_raytracer --width=640 --height=640 --max-steps=20000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,0,0 --theta=0.6524 --phi=-1.5708 --psi=1.5708 --config-file scene-definitions/right-angled-honeycomb.toml render --filename=right-angled-honeycomb-corner.hdr
+# The rods.
+gr_raytracer --width=640 --height=640 --max-steps=20000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0.11491,-0.09193,-0.17696 --theta=-0.6937 --phi=-0.6747 --psi=0.5514 --config-file scene-definitions/right-angled-lattice.toml render --filename=right-angled-lattice.hdr
+# The floor: behind the figure, higher, and above.
+gr_raytracer --width=640 --height=640 --max-steps=20000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,-0.144617,-0.289234 --theta=0.2094 --phi=1.5708 --psi=-1.5708 --config-file scene-definitions/hyperbolic-floor.toml render --filename=hyperbolic-floor-behind.hdr
+gr_raytracer --width=640 --height=640 --max-steps=20000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,-0.3577784,-0.4025007 --theta=0.6109 --phi=1.5708 --psi=-1.5708 --config-file scene-definitions/hyperbolic-floor.toml render --filename=hyperbolic-floor-high.hdr
+gr_raytracer --width=640 --height=640 --max-steps=20000 --epsilon=1e-9 --verify-accuracy=1000 --camera-position=0,-0.473009,-0.551843 --theta=0.7854 --phi=1.5708 --psi=-1.5708 --config-file scene-definitions/hyperbolic-floor.toml render --filename=hyperbolic-floor-above.hdr
 ```
 
 ### Kerr spin animation
