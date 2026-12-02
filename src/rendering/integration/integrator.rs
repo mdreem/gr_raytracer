@@ -121,6 +121,8 @@ impl IntegrationConfiguration {
 
 #[derive(Debug, thiserror::Error)]
 pub enum IntegrationError {
+    #[error("Non-finite trial state or error at minimum step size")]
+    NonFiniteStep,
     #[error("Max steps reached")]
     MaxStepsReached,
     #[error("No steps produced")]
