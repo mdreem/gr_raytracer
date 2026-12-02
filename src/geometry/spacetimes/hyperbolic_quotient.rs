@@ -8,7 +8,7 @@
 
 use crate::geometry::quotient::{Face, FundamentalDomain, QuotientSpace};
 use crate::geometry::spacetimes::hyperbolic::{Hyperbolic, boost, rotation};
-use nalgebra::{Vector3, Vector4};
+use nalgebra::{Matrix4, Vector3, Vector4};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
@@ -18,6 +18,11 @@ pub enum HyperbolicQuotientKind {
     /// degrees, five around each edge, opposite faces glued with three tenths of a turn. One face
     /// faces +z, and the planes x = 0 and y = 0 cut it symmetrically, as the Poincare space's.
     SeifertWeber,
+    /// Hyperbolic space tiled by right-angled dodecahedra, the honeycomb {5,3,4}: the regular
+    /// dodecahedron with dihedral angles of 90 degrees, eight around each vertex like cubes, each
+    /// face a mirror. Not a manifold but a kaleidoscope: the copies across the faces are mirror
+    /// images, and together they tile all of hyperbolic space. The axes are as `SeifertWeber`'s.
+    RightAngledDodecahedra,
 }
 
 /// The distance from the centre to the faces of the regular dodecahedron with dihedral angle
@@ -71,6 +76,38 @@ pub fn twisted_dodecahedron(inradius: f64, twist: f64) -> FundamentalDomain {
     FundamentalDomain::new(faces).expect("opposite faces' gluings are inverse to each other")
 }
 
+/// The dodecahedron with inradius `inradius`, each face glued to itself by the reflection in its
+/// plane. The copies tile hyperbolic space only if the dihedral angle divides 180 degrees.
+pub fn mirrored_dodecahedron(inradius: f64) -> FundamentalDomain {
+    let faces = dodecahedron_axes()
+        .iter()
+        .enumerate()
+        .map(|(index, a)| {
+            // The face's plane has the unit normal N with <N, N> = 1, and <X, N> is the product
+            // of X with the face's Euclidean `normal`, so the reflection X - 2 <X, N> N is
+            // I - 2 N normal^T.
+            let n = Vector4::new(
+                inradius.sinh(),
+                inradius.cosh() * a[0],
+                inradius.cosh() * a[1],
+                inradius.cosh() * a[2],
+            );
+            let normal = Vector4::new(-n[0], n[1], n[2], n[3]);
+            Face {
+                normal,
+                pairing: Matrix4::identity() - 2.0 * n * normal.transpose(),
+                paired_face: index,
+            }
+        })
+        .collect();
+    FundamentalDomain::new(faces).expect("reflections are their own inverses")
+}
+
+/// The right-angled dodecahedron's domain, every face a mirror.
+pub fn right_angled_dodecahedra() -> FundamentalDomain {
+    mirrored_dodecahedron(dodecahedron_inradius(PI / 2.0))
+}
+
 /// The Seifert-Weber space's domain: dihedral angle 2 pi / 5, twist three tenths of a turn
 /// (counterclockwise about the outward axis of the face a ray leaves through).
 pub fn seifert_weber() -> FundamentalDomain {
@@ -96,6 +133,7 @@ impl QuotientSpace<Hyperbolic> {
             },
             domain: match kind {
                 HyperbolicQuotientKind::SeifertWeber => seifert_weber(),
+                HyperbolicQuotientKind::RightAngledDodecahedra => right_angled_dodecahedra(),
             },
             max_distance: max_distance.unwrap_or(DEFAULT_MAX_DISTANCE * radius),
         }
@@ -117,7 +155,6 @@ mod tests {
     use crate::rendering::texture::CheckerMapper;
     use crate::scene_objects::objects::Objects;
     use crate::scene_objects::triangles::{Triangle, TriangleMesh};
-    use nalgebra::Matrix4;
     use std::sync::Arc;
 
     const RADIUS: f64 = 1.0;
@@ -174,11 +211,11 @@ mod tests {
     }
 
     fn space(max_distance: f64) -> QuotientSpace<Hyperbolic> {
-        QuotientSpace::hyperbolic(
-            HyperbolicQuotientKind::SeifertWeber,
-            RADIUS,
-            Some(max_distance),
-        )
+        space_of(HyperbolicQuotientKind::SeifertWeber, max_distance)
+    }
+
+    fn space_of(kind: HyperbolicQuotientKind, max_distance: f64) -> QuotientSpace<Hyperbolic> {
+        QuotientSpace::hyperbolic(kind, RADIUS, Some(max_distance))
     }
 
     fn axis(face: &Face) -> Vector3<f64> {
@@ -437,8 +474,26 @@ mod tests {
     /// the inradius: the translation across the face moves along the axis, the twist keeps it.
     #[test]
     fn rays_along_a_face_axis_return_after_twice_the_inradius() {
-        let geometry = space(7.0);
-        let r = dodecahedron_inradius(2.0 * PI / 5.0);
+        rays_along_a_face_axis_pass_the_centre_every_twice_the_inradius(
+            HyperbolicQuotientKind::SeifertWeber,
+            dodecahedron_inradius(2.0 * PI / 5.0),
+        );
+    }
+
+    /// A ray along the face axis of a mirror meets it head on and comes straight back.
+    #[test]
+    fn rays_along_a_face_axis_bounce_between_opposite_mirrors() {
+        rays_along_a_face_axis_pass_the_centre_every_twice_the_inradius(
+            HyperbolicQuotientKind::RightAngledDodecahedra,
+            dodecahedron_inradius(PI / 2.0),
+        );
+    }
+
+    fn rays_along_a_face_axis_pass_the_centre_every_twice_the_inradius(
+        kind: HyperbolicQuotientKind,
+        r: f64,
+    ) {
+        let geometry = space_of(kind, 7.0 * r);
         let steps = integrate(&geometry, &ray(&Vector3::zeros(), &Vector3::z()), 1e9);
         let mut found: Vec<f64> = Vec::new();
         for pair in steps.windows(2) {
@@ -529,10 +584,13 @@ mod tests {
         [near, far, large]
     }
 
-    /// Rays of length 3 R in the Seifert-Weber space, glued by `domain`, against rays in plain
-    /// H^3 with the scene's images placed by the true group's elements, words in the face
+    /// Rays of length 3 R in the space glued by `domain`, against rays in plain H^3 with the
+    /// scene's images placed by the elements of the group `truth` generates, words in its face
     /// pairings found by walking the tiling out to the distance the rays can reach.
-    fn tiling_mismatches(domain: FundamentalDomain) -> (usize, usize, usize) {
+    fn tiling_mismatches(
+        domain: FundamentalDomain,
+        truth: FundamentalDomain,
+    ) -> (usize, usize, usize) {
         let length = 3.0;
         let quotient = QuotientSpace {
             cover: Hyperbolic {
@@ -542,7 +600,6 @@ mod tests {
             domain,
             max_distance: length,
         };
-        let truth = seifert_weber();
         let mut random = Random(11);
         let groups = scene_triangles(&truth, &mut random);
         let circumradius = distance(&vertices(&truth)[0], &ORIGIN);
@@ -612,10 +669,53 @@ mod tests {
     /// tiled by the copies of the scene the group's elements place.
     #[test]
     fn wrapping_matches_the_tiling() {
-        let (mismatches, hits, copies) = tiling_mismatches(seifert_weber());
+        let (mismatches, hits, copies) = tiling_mismatches(seifert_weber(), seifert_weber());
         println!("{mismatches} mismatches, {hits} hits, {copies} copies");
         assert_eq!(mismatches, 0);
         assert!(hits > 100, "only {hits} of 300 rays hit something");
+    }
+
+    /// The same for the mirrors of the right-angled dodecahedron: the copies are the cells of
+    /// the honeycomb {5,3,4}, each the mirror image of its neighbours.
+    #[test]
+    fn reflecting_rays_matches_the_honeycomb() {
+        let (mismatches, hits, copies) =
+            tiling_mismatches(right_angled_dodecahedra(), right_angled_dodecahedra());
+        println!("{mismatches} mismatches, {hits} hits, {copies} copies");
+        assert_eq!(mismatches, 0);
+        assert!(hits > 100, "only {hits} of 300 rays hit something");
+    }
+
+    /// The right-angled dodecahedron: adjacent faces' planes meet at right angles, every face is
+    /// glued to itself by the reflection in its plane, which fixes the face and carries points
+    /// just beyond it just inside.
+    #[test]
+    fn the_right_angled_dodecahedron_has_mirrors_meeting_at_right_angles() {
+        let r = dodecahedron_inradius(PI / 2.0);
+        let domain = right_angled_dodecahedra();
+        assert_eq!(vertices(&domain).len(), 20);
+        let eta = Matrix4::from_diagonal(&Vector4::new(1.0, -1.0, -1.0, -1.0));
+        let faces = domain.faces();
+        let mut adjacent = 0;
+        for (i, face) in faces.iter().enumerate() {
+            let m = face.pairing;
+            assert_eq!(face.paired_face, i);
+            assert!((m.transpose() * eta * m - eta).norm() < 1e-12);
+            assert!((m.determinant() + 1.0).abs() < 1e-12 && m[(0, 0)] > 0.0);
+            assert!((m * m - Matrix4::identity()).norm() < 1e-12);
+            // The face centre stays, a point beyond it comes inside.
+            let centre = exp(&(r * axis(face)));
+            assert!((m * centre - centre).norm() < 1e-12);
+            let beyond = exp(&((r + 1e-3) * axis(face)));
+            assert!(domain.depth(&(m * beyond)) > 0.0);
+            for other in &faces[i + 1..] {
+                if axis(face).dot(&axis(other)) > 0.4 {
+                    adjacent += 1;
+                    assert!(face.normal.dot(&inward(other)).abs() < 1e-12);
+                }
+            }
+        }
+        assert_eq!(adjacent, 30, "a dodecahedron has 30 edges");
     }
 
     /// The comparison is sharp: gluing with the Poincare space's tenth of a turn, or without a
@@ -624,7 +724,8 @@ mod tests {
     fn a_wrong_twist_fails_the_tiling_comparison() {
         let r = dodecahedron_inradius(2.0 * PI / 5.0);
         for twist in [PI / 5.0, 0.0, -3.0 * PI / 5.0] {
-            let (mismatches, _, _) = tiling_mismatches(twisted_dodecahedron(r, twist));
+            let (mismatches, _, _) =
+                tiling_mismatches(twisted_dodecahedron(r, twist), seifert_weber());
             println!("twist {}: {mismatches} mismatches", twist.to_degrees());
             assert!(
                 mismatches > 30,
