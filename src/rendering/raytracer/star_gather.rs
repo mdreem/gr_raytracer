@@ -496,10 +496,13 @@ impl<'a, G: Geometry> Raytracer<'a, G> {
             for i in 0..n {
                 let p0 = poly[i];
                 let p1 = poly[(i + 1) % n];
-                if let Ok(area) = solid_angle_from_vecs(&centroid, &p0, &p1) {
-                    footprint += area.abs();
-                    signed_area += area;
-                }
+                let Ok(area) = solid_angle_from_vecs(&centroid, &p0, &p1) else {
+                    // An invalid fan wedge has no footprint and must not query
+                    // the catalogue with degenerate half-space constraints.
+                    continue;
+                };
+                footprint += area.abs();
+                signed_area += area;
                 stars.clear();
                 catalog
                     .stars
@@ -723,5 +726,93 @@ mod local_sky_tests {
             check(&bl, p, bl.get_zamo_velocity_at(&p)),
             epsilon = 1e-12
         );
+    }
+}
+
+#[cfg(test)]
+mod polygon_regressions {
+    use super::*;
+    use crate::geometry::four_vector::FourVector;
+    use crate::geometry::point::Point;
+    use crate::geometry::spacetimes::euclidean::EuclideanSpace;
+    use crate::rendering::camera::Camera;
+    use crate::rendering::integration::integrator::IntegrationConfiguration;
+    use crate::rendering::light::color::ToneMappingMethod;
+    use crate::rendering::scene::Scene;
+    use crate::rendering::stars::{octree::Octree, star_catalog::StarCatalog};
+    use crate::rendering::texture::{BlackBodyMapper, TextureData};
+    use crate::scene_objects::objects::Objects;
+    use std::sync::Arc;
+
+    #[test]
+    fn gr3_degenerate_polygon_fans_do_not_collect_unrelated_stars() {
+        let g = EuclideanSpace::new();
+        let p = Point::new_cartesian(0.0, 0.0, 0.0, 5.0);
+        let camera = Camera::new(
+            p,
+            FourVector::new(1.0, 0.0, 0.0, 0.0, p),
+            1.0,
+            10,
+            10,
+            0.0,
+            0.0,
+            0.0,
+            &g,
+        )
+        .unwrap();
+        let mut scene = Scene::new(
+            IntegrationConfiguration::new(10, 20.0, 0.01, 1e-8),
+            Objects::new(&g),
+            TextureData {
+                celestial_map: Arc::new(BlackBodyMapper::new(0.0)),
+            },
+            &g,
+            camera,
+            false,
+            0.0,
+        );
+        scene.star_catalog = Some(StarCatalog {
+            stars: Octree::new(
+                [Vector3::z(), -Vector3::z(), Vector3::x()]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(id, direction)| Star {
+                        source_id: id as _,
+                        direction,
+                        g_mag: 0.0,
+                        temperature: 5000.0,
+                        emission_xyz: CIETristimulus::new(1.0, 1.0, 1.0, 1.0),
+                    })
+                    .collect(),
+            ),
+        });
+        let renderer = Raytracer::new(scene, ToneMappingMethod::Reinhard, 1.0);
+        for poly in [
+            vec![],
+            vec![Vector3::z(); 4],
+            vec![Vector3::x(), -Vector3::x()],
+            vec![Vector3::new(f64::NAN, 0.0, 1.0); 3],
+        ] {
+            assert_eq!(
+                renderer.gather_polygon(&poly, 1.0),
+                (Vector3::zeros(), 0.0, 0.0)
+            );
+        }
+        let poly = [
+            Vector3::new(-0.1, -0.1, 1.0).normalize(),
+            Vector3::new(0.1, -0.1, 1.0).normalize(),
+            Vector3::new(0.1, 0.1, 1.0).normalize(),
+            Vector3::new(-0.1, 0.1, 1.0).normalize(),
+        ];
+        let expected = renderer.gather_polygon(&poly, 1.0);
+        assert_eq!(expected.0, Vector3::repeat(1.0));
+        assert!(expected.1 > 0.0);
+        let repeated = [
+            poly[0], poly[1], poly[1], poly[2], poly[3], poly[3], poly[0],
+        ];
+        let actual = renderer.gather_polygon(&repeated, 1.0);
+        approx::assert_abs_diff_eq!(actual.0, expected.0, epsilon = 1e-12);
+        approx::assert_abs_diff_eq!(actual.1, expected.1, epsilon = 1e-12);
+        approx::assert_abs_diff_eq!(actual.2, expected.2, epsilon = 1e-12);
     }
 }
