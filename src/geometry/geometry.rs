@@ -122,6 +122,13 @@ pub trait HasChart {
 }
 
 pub trait Geometry: HasChart + InnerProduct + SupportQuantities + Signature + Sync {
+    /// Reject camera locations where this geometry cannot construct a regular frame.
+    fn validate_camera_position(
+        &self,
+        _position: &Point<Self::Chart>,
+    ) -> Result<(), crate::rendering::camera::CameraError> {
+        Ok(())
+    }
     fn get_tetrad_at(&self, position: &Point<Self::Chart>) -> Tetrad<Self::Chart>;
     fn lorentz_transformation(
         &self,

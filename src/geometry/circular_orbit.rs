@@ -63,7 +63,10 @@ pub fn zamo_killing_coefficients(
     theta: f64,
 ) -> OrbitKillingDecomposition {
     let (g_tt, g_tphi, g_phiphi) = metric_components_at(r_s, a, r, theta);
-    let omega = -g_tphi / g_phiphi;
+    // Cancel the common sin²(theta) analytically so the axis never gives 0/0.
+    let delta = r * r - r_s * r + a * a;
+    let denominator = (r * r + a * a).powi(2) - a * a * delta * theta.sin().powi(2);
+    let omega = r_s * a * r / denominator;
     let u_t = (-1.0 / (g_tt + 2.0 * g_tphi * omega + g_phiphi * omega * omega)).sqrt();
     OrbitKillingDecomposition {
         u_t,
@@ -150,12 +153,49 @@ mod tests {
     use crate::geometry::atlases::kerr::KerrChart;
     use crate::geometry::four_vector::FourVector;
     use crate::geometry::geometry::{Geometry, SupportQuantities};
+    use crate::geometry::point::Point;
     use crate::geometry::spacetimes::kerr::Kerr;
     use crate::geometry::spacetimes::kerr_bl::KerrBL;
-    use crate::geometry::point::Point;
     use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
     use approx::assert_abs_diff_eq;
     use std::f64::consts::PI;
+
+    #[test]
+    fn zamo_is_finite_and_normalized_on_both_spin_axes() {
+        for a in [-0.499, 0.0, 0.499] {
+            let kerr = Kerr::new(1.0, a, 1e-4);
+            let bl = KerrBL::new(1.0, a, 1e-4);
+            for theta in [0.0, 1e-8, PI - 1e-8, PI] {
+                let r = 5.0;
+                let pos_bl = Point::new_boyer_lindquist(a, 1.0, 0.0, r, theta, 0.0);
+                let pos_ks = Point::new(
+                    0.0,
+                    r * theta.sin(),
+                    a * theta.sin(),
+                    r * theta.cos(),
+                    kerr.kerr_schild_chart(),
+                );
+                for (geometry, position) in [
+                    (&kerr as &dyn Geometry<Chart = KerrChart>, pos_ks),
+                    (&bl as &dyn Geometry<Chart = KerrChart>, pos_bl),
+                ] {
+                    let u = geometry.get_zamo_velocity_at(&position);
+                    assert!(u.vector.iter().all(|v| v.is_finite()));
+                    assert_abs_diff_eq!(
+                        geometry.inner_product(&position, &u, &u),
+                        -1.0,
+                        epsilon = 1e-12
+                    );
+                    let axial = geometry.axial_killing_vector(&position);
+                    assert_abs_diff_eq!(
+                        geometry.inner_product(&position, &u, &axial),
+                        0.0,
+                        epsilon = 1e-12
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_r_isco_known_values() {
