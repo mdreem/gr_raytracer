@@ -137,6 +137,24 @@ impl<C: CartesianConvertible> Camera<C> {
         })
     }
 
+    /// Recover a photon direction in this observer's orthonormal sky frame.
+    /// The momentum must be at the camera event in the camera's chart.
+    /// Coordinate spatial components are not physical sky directions in a
+    /// curved metric or for a boosted observer.
+    pub(crate) fn local_direction_of<G: Geometry<Chart = C>>(
+        &self,
+        geometry: &G,
+        momentum: &FourVector<C>,
+    ) -> Vector3<f64> {
+        Vector3::new(
+            geometry.inner_product(&self.position, &self.tetrad.x, momentum),
+            geometry.inner_product(&self.position, &self.tetrad.y, momentum),
+            geometry.inner_product(&self.position, &self.tetrad.z, momentum),
+        )
+        .scale(self.spatial_signature)
+        .normalize()
+    }
+
     /// Generates ray direction using pinhole camera projection.
     ///
     /// Algorithm (from https://arxiv.org/abs/1511.06025):
