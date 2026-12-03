@@ -1,0 +1,52 @@
+# Inside the right-angled dodecahedra: hyperbolic space of radius 1 tiled by regular
+# dodecahedra whose faces meet at right angles, the honeycomb {5,3,4}. In flat space a regular
+# dodecahedron's faces meet at 116.6 degrees and dodecahedra cannot fill space; in hyperbolic
+# space they can, eight around every corner and four around every edge, as cubes fill flat
+# space. HyperbolicQuotient's RightAngledDodecahedra makes every face a mirror, and the mirror
+# images of the one cell are the cells of the honeycomb.
+#
+# The cell's 30 edges are drawn as golden tubes (0.035 R) with a band halfway, its 20 corners
+# as blue balls (0.07 R). Each copy is dimmed to 0.8 for every mirror a ray crossed to reach
+# it (wrap_fade). Rays stop after 7 R and show black: the cells shrink like e^-d, and a few R
+# farther their edges merge into a web finer than a pixel that no longer converges.
+#
+# Views from the centre (forward +z, image up -y by default):
+#   through a face:    --camera-position=0,0,0
+#   at a corner:       --camera-position=0,0,0 --theta=0.6524 --phi=-1.5708 --psi=1.5708
+#
+#   uv run scripts/meshes/generate_right_angled_honeycomb.py
+celestial_temperature = 0.0
+wrap_fade = 0.8
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+# Adaptive sampling with 2x2 strata: enough to antialias mesh edges and texture stripes,
+# at a quarter of the default 4x4's cost.
+[adaptive_sampling]
+samples_per_axis = 2
+
+[geometry_type.HyperbolicQuotient]
+kind = "RightAngledDodecahedra"
+radius = 1.0
+max_distance = 7.0
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/right-angled-honeycomb/edges.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/right-angled-honeycomb/edges.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/right-angled-honeycomb/vertices.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/right-angled-honeycomb/vertices.png"

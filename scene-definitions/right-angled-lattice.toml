@@ -1,0 +1,97 @@
+# Hyperbolic space tiled by right-angled dodecahedra, the honeycomb {5,3,4}: hyperbolic space of
+# radius 1, the regular dodecahedron with dihedral angles of 90 degrees, every face a mirror. In
+# flat space a dodecahedron's faces meet at 116.6 degrees and no dodecahedra tile it; here eight
+# meet at every vertex, as cubes do. The copies across the faces are mirror images, and together
+# they tile all of hyperbolic space; rays stop after 12 R.
+#
+# A rod runs from the centre of the dodecahedron to the centre of each face, one colour per pair
+# of opposite faces, with a dark band halfway and at the mirror. Through the mirrors the rods
+# join into the dual honeycomb {4,3,5}: cubes, five around every edge, where flat space fits
+# four (compare three-torus-lattice.toml). The yellow flag is mirrored from copy to copy. Each
+# copy is dimmed to 0.85 for every mirror a ray crossed to reach it (wrap_fade).
+#
+#   uv run scripts/meshes/generate_domain_lattice.py --space right-angled
+celestial_temperature = 0.0
+wrap_fade = 0.85
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+# Adaptive sampling with 2x2 strata: enough to antialias mesh edges and texture stripes,
+# at a quarter of the default 4x4's cost.
+[adaptive_sampling]
+samples_per_axis = 2
+
+[geometry_type.HyperbolicQuotient]
+kind = "RightAngledDodecahedra"
+radius = 1.0
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/right-angled-lattice/rods-0.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/right-angled-lattice/rods-0.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/right-angled-lattice/rods-1.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/right-angled-lattice/rods-1.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/right-angled-lattice/rods-2.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/right-angled-lattice/rods-2.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/right-angled-lattice/rods-3.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/right-angled-lattice/rods-3.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/right-angled-lattice/rods-4.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/right-angled-lattice/rods-4.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/right-angled-lattice/rods-5.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/right-angled-lattice/rods-5.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/right-angled-lattice/flag.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/right-angled-lattice/flag.png"

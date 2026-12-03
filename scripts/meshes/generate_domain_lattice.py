@@ -13,13 +13,18 @@ a tenth and three tenths of a turn) maps onto themselves (twenty-sided for a qua
 its own colour, so a rod keeps its colour through the wall. A short yellow flag points from the
 centre in a direction no gluing preserves: in each copy it shows how that copy is turned.
 
+Hyperbolic space tiled by right-angled dodecahedra (--space right-angled), each face a mirror:
+the rods through the mirrors join into the dual honeycomb, cubes with five around each edge
+where flat space fits four. The flag is mirrored from copy to copy.
+
 The quaternionic space (--space quaternionic), the 3-sphere modulo Q8, is the spherical
 counterpart of the 3-torus: a cube whose 8 copies tile the 3-sphere, opposite faces glued with
 a quarter turn. Its rods are twenty-sided, so the quarter turn maps them onto themselves too.
 
     uv run scripts/meshes/generate_domain_lattice.py --space three-torus  # also half-turn,
                                                                           # poincare, seifert-weber,
-                                                                          # quaternionic
+                                                                          # quaternionic,
+                                                                          # right-angled
 """
 import argparse
 import math
@@ -56,7 +61,7 @@ def scale(space):
     R: 2 / (1 + r^2) for the stereographic S^3, 2 / (1 - r^2) for the Poincare ball."""
     if space in ("poincare", "quaternionic"):
         return lambda r: 2 / (1 + r * r)
-    if space == "seifert-weber":
+    if space in ("seifert-weber", "right-angled"):
         return lambda r: 2 / (1 - r * r)
     return lambda r: 1.0
 
@@ -93,9 +98,11 @@ def faces(space):
         # from the north pole is tan(chi / 2), in units of R.
         reach = math.tan(math.pi / 20)
     else:
-        # Seifert-Weber: inradius acosh(sqrt((1 + cos 72) / (1 - 1/sqrt 5))) R; the Poincare
-        # ball radius of a point at distance d from the origin is tanh(d / 2R).
-        inradius = math.acosh(math.sqrt((1 + math.cos(2 * math.pi / 5)) / (1 - 1 / 5 ** 0.5)))
+        # Seifert-Weber: inradius acosh(sqrt((1 + cos 72) / (1 - 1/sqrt 5))) R, the right-angled
+        # dodecahedron the same with cos 90; the Poincare ball radius of a point at distance d
+        # from the origin is tanh(d / 2R).
+        dihedral = math.pi / 2 if space == "right-angled" else 2 * math.pi / 5
+        inradius = math.acosh(math.sqrt((1 + math.cos(dihedral)) / (1 - 1 / 5 ** 0.5)))
         reach = math.tanh(inradius / 2)
     # A rod as thick in space as it looks at the face: 3% of the face's view radius there.
     return [reach * a for a in axes], 0.03 * reach * scale(space)(reach), reach
@@ -166,7 +173,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--space", required=True,
                         choices=["three-torus", "half-turn", "poincare", "seifert-weber",
-                                 "quaternionic"])
+                                 "quaternionic", "right-angled"])
     args = parser.parse_args()
     out = f"resources/{args.space}-lattice"
     os.makedirs(out, exist_ok=True)

@@ -1,0 +1,97 @@
+# The self-portrait figure on an endless hyperbolic floor: the static universe R x H^3 with
+# curvature radius R = 1, the floor the plane y = 0 through the origin of the Poincare ball,
+# tiled by regular right-angled pentagons, four around each corner, {5,4}. In the flat plane a
+# regular pentagon's angles are 108 degrees and pentagons cannot tile it; here every tile is as
+# large as the first, and they shrink towards the floor's edge, where it meets the sky at
+# infinity, because there is exponentially more room out there. The figure is 0.4 R tall and
+# stands at the origin facing +z; four copies of it stand at 1.3, 2.4, 3.6 and 4.8 R along the
+# floor, each smaller than the last by roughly e^-d: 6.2, 1.9, 0.6 and 0.2 degrees tall,
+# where in flat space they would be 17, 9.5, 6.4 and 4.8.
+#
+# From behind and above the figure, looking 12 degrees down:
+#   --camera-position=0,-0.144617,-0.289234 --theta=0.2094 --phi=1.5708 --psi=-1.5708
+#
+#   uv run scripts/meshes/generate_hyperbolic_floor.py
+celestial_temperature = 0.0
+
+[celestial_texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/hyperbolic-floor/sky.png"
+
+# Adaptive sampling with 2x2 strata: enough to antialias mesh edges and texture stripes,
+# at a quarter of the default 4x4's cost.
+[adaptive_sampling]
+samples_per_axis = 2
+
+[geometry_type.Hyperbolic]
+radius = 1.0
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-floor/floor.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/hyperbolic-floor/floor.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-floor/hair.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/hair.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-floor/skin.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/skin.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-floor/eyes.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/eyes.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-floor/shirt.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/shirt.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-floor/trousers.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/trousers.png"
+
+[[objects]]
+
+[objects.TriangleMesh]
+path = "resources/hyperbolic-floor/shoes.obj"
+temperature = 0.0
+
+[objects.TriangleMesh.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/character/shoes.png"
