@@ -1,18 +1,14 @@
 use crate::rendering::light::color::{Color, ToneMappingMethod};
 use clap::{Args, Parser, Subcommand};
 
-/// Default integrator error tolerance.
+/// Default absolute and relative component tolerance for scaled RMS RKF45.
 ///
-/// Near the photon orbit a ray's deviation grows several hundredfold per loop
-/// around the hole, so a loose tolerance, not the ray's initial direction,
-/// decides how many loops it makes and where it crosses the disc. At the old
-/// default of 1e-5 that painted false nested arcs into photon-ring close-ups.
-/// One such ray converges to 3.03 loops from 1e-8 on, but makes 2.08 loops at
-/// 1e-5 and 1.33 at 1e-4 (see `photon_ring_ray_converges_at_default_epsilon`).
-/// On the README hero scene (KerrBL, 640x360, no stars) against a 1e-11
-/// reference, 1e-5 leaves 9.6% of lit pixels more than 50% off and 1e-9 leaves
-/// 0.08%, at the same render time (17 s vs 15 s); 1e-11 takes 3.6x as long.
-pub const DEFAULT_EPSILON: f64 = 1e-9;
+/// Near critical photon orbits, small local errors change winding counts and
+/// capture/escape classification. The former absolute L2 tolerance of 1e-9
+/// is not equivalent to a relative tolerance of 1e-9 on mixed-scale states.
+/// Use 1e-11 for scaled control; the photon-ring convergence and exact Kerr
+/// shadow tests pin the required accuracy without weakening their thresholds.
+pub const DEFAULT_EPSILON: f64 = 1e-11;
 
 #[derive(Debug, Args, Clone)]
 pub struct GlobalOpts {
@@ -22,14 +18,13 @@ pub struct GlobalOpts {
     pub height: i64,
     #[arg(long, default_value = "0.01")]
     pub step_size: f64,
-    // Needs enough headroom over max_radius for the H_MAX-capped adaptive
-    // integrator to actually reach the celestial sphere for background rays;
-    // see the H_MAX doc comment in rendering/runge_kutta.rs.
+    // Budget for accepted ODE steps; enlarged weak-field steps can produce
+    // several short interpolation segments for object intersections.
     #[arg(long, default_value = "20000")]
     pub max_steps: usize,
     #[arg(long, default_value = "15000")]
     pub max_radius: f64,
-    /// Integrator error tolerance per step. See DEFAULT_EPSILON for why it is this tight.
+    /// Absolute and relative tolerance in the component-scaled RMS error per step.
     #[arg(long, default_value_t = DEFAULT_EPSILON)]
     pub epsilon: f64,
     /// After rendering, re-trace this many pixels, spread evenly over the

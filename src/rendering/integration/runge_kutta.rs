@@ -1,5 +1,4 @@
 use crate::rendering::error::RaytracerError;
-#[cfg(test)]
 use crate::rendering::integration::dense_output::HermiteDenseOutput;
 use crate::rendering::integration::integrator::IntegrationError;
 use nalgebra::OVector;
@@ -60,21 +59,8 @@ const BETA: f64 = 0.9;
 const CONVERGENCY_ORDER: f64 = 5.0;
 const ERROR_RATIO_SMALL_ERROR: f64 = 1e-5;
 const MAX_RETRY_STEP: i32 = 100;
-/// Hard cap on a single step. Prevents the controller from proposing huge
-/// jumps when the local truncation error is near zero (which made `h_new`
-/// blow up to +inf in the previous code path).
-///
-/// Do not raise this to fix celestial-sphere reachability at large
-/// max_radius/max_steps ratios (see IntegrationConfiguration) — it was tried
-/// and reverted. The adaptive controller only slows down for *curvature*,
-/// not for scene objects, so in flat or weakly-curved regions (e.g. anywhere
-/// in `EuclideanSpace`, or far from the black hole) nothing stops the step
-/// size from reaching H_MAX almost immediately; a large H_MAX then makes it
-/// trivial to tunnel straight through small nearby objects (confirmed: with
-/// H_MAX = 1000 or even 10, `test_color_of_ray_hits_sphere*` start missing a
-/// radius-2 sphere at r = 10). If the celestial sphere is unreachable within
-/// budget for a given scene, raise `max_steps` (or `IntegrationConfiguration`
-/// generally) instead of this constant.
+/// Conservative default for callers without a geometry-specific policy.
+#[cfg(test)]
 const H_MAX: f64 = 1.0;
 /// Lower bound on a single step. If the controller demands a smaller step,
 /// we accept a finite solution at hand rather than spinning to
@@ -90,7 +76,7 @@ fn rkf45_step<D: Dim>(
     t: f64,
     h: f64,
     f: &dyn OdeFunction<D>,
-) -> (OVector<f64, D>, f64, OVector<f64, D>)
+) -> (OVector<f64, D>, OVector<f64, D>, OVector<f64, D>)
 where
     DefaultAllocator: Allocator<D>,
 {
@@ -122,8 +108,7 @@ where
         + CH_4 * k4.clone()
         + CH_5 * k5.clone()
         + CH_6 * k6.clone();
-    let truncation_error =
-        (CT_1 * k1 + CT_2 * k2 + CT_3 * k3 + CT_4 * k4 + CT_5 * k5 + CT_6 * k6).norm();
+    let truncation_error = CT_1 * k1 + CT_2 * k2 + CT_3 * k3 + CT_4 * k4 + CT_5 * k5 + CT_6 * k6;
     (y_new, truncation_error, derivative_start)
 }
 
@@ -147,6 +132,7 @@ where
 }
 
 /// Advance the ODE by one adaptive RKF45 step.
+#[cfg(test)]
 pub fn rkf45<D: Dim>(
     y: &OVector<f64, D>,
     t: f64,
@@ -157,7 +143,7 @@ pub fn rkf45<D: Dim>(
 where
     DefaultAllocator: Allocator<D>,
 {
-    rkf45_accepted(y, t, h, epsilon, f).map(|(step, _)| step)
+    rkf45_accepted(y, t, h, epsilon, f, H_MAX, H_MAX).map(|(step, _)| step)
 }
 
 /// Advance one accepted RKF45 step and retain a cubic Hermite interpolant (for tests).
@@ -177,7 +163,7 @@ pub fn rkf45_with_dense_output<D: Dim>(
 where
     DefaultAllocator: Allocator<D>,
 {
-    let (step, derivative_start) = rkf45_accepted(y, t, h, epsilon, f)?;
+    let (step, derivative_start) = rkf45_accepted(y, t, h, epsilon, f, H_MAX, H_MAX)?;
     let derivative_end = f.apply(t + step.h_taken, &step.state);
     Ok((
         HermiteDenseOutput::new(
@@ -192,6 +178,57 @@ where
     ))
 }
 
+/// Component-wise RMS with atol = rtol = epsilon. The returned norm is
+/// compared with epsilon; dividing by 1 + max(|old|, |new|) avoids overflow
+/// from multiplying large state values by a tolerance. hypot avoids squaring
+/// overflow and retains small errors. Non-finite errors are never masked.
+fn scaled_error<D: Dim>(
+    error: &OVector<f64, D>,
+    old: &OVector<f64, D>,
+    new: &OVector<f64, D>,
+) -> f64
+where
+    DefaultAllocator: Allocator<D>,
+{
+    let mut norm = 0.0_f64;
+    for ((e, a), b) in error.iter().zip(old.iter()).zip(new.iter()) {
+        if !e.is_finite() || !a.is_finite() || !b.is_finite() {
+            return f64::INFINITY;
+        }
+        norm = norm.hypot(e / (1.0 + a.abs().max(b.abs())));
+    }
+    norm / (error.len() as f64).sqrt()
+}
+
+/// Geometry-selected enlarged step with an independently checked interior.
+/// Output consumers must subdivide at output_step or finer.
+pub(crate) fn rkf45_dense_with_limit<D: Dim>(
+    y: &OVector<f64, D>,
+    t: f64,
+    h: f64,
+    epsilon: f64,
+    f: &dyn OdeFunction<D>,
+    max_step: f64,
+    output_step: f64,
+) -> Result<(HermiteDenseOutput<D>, f64), RaytracerError>
+where
+    DefaultAllocator: Allocator<D>,
+{
+    let (step, start_derivative) = rkf45_accepted(y, t, h, epsilon, f, max_step, output_step)?;
+    let end_derivative = f.apply(t + step.h_taken, &step.state);
+    Ok((
+        HermiteDenseOutput::new(
+            t,
+            step.h_taken,
+            y.clone(),
+            step.state,
+            start_derivative,
+            end_derivative,
+        ),
+        step.h_next,
+    ))
+}
+
 /// An accepted step and the derivative at its start.
 fn rkf45_accepted<D: Dim>(
     y: &OVector<f64, D>,
@@ -199,13 +236,16 @@ fn rkf45_accepted<D: Dim>(
     h: f64,
     epsilon: f64,
     f: &dyn OdeFunction<D>,
+    max_step: f64,
+    output_step: f64,
 ) -> Result<(AcceptedStep<D>, OVector<f64, D>), RaytracerError>
 where
     DefaultAllocator: Allocator<D>,
 {
-    let mut h_cur = h.clamp(H_MIN, H_MAX);
+    let mut h_cur = h.clamp(H_MIN, max_step);
     for _i in 0..MAX_RETRY_STEP {
-        let (y_new, truncation_error, derivative_start) = rkf45_step(y, t, h_cur, f);
+        let (y_new, error, derivative_start) = rkf45_step(y, t, h_cur, f);
+        let mut truncation_error = scaled_error(&error, y, &y_new);
 
         // NaN comparisons do not reject a trial; check finiteness explicitly
         // before the error controller or the finite-error H_MIN fallback.
@@ -222,6 +262,32 @@ where
             continue;
         }
 
+        if h_cur > output_step {
+            let end_derivative = f.apply(t + h_cur, &y_new);
+            let dense = HermiteDenseOutput::new(
+                t,
+                h_cur,
+                y.clone(),
+                y_new.clone(),
+                derivative_start.clone(),
+                end_derivative,
+            );
+            // Midpoint-only checks miss antisymmetric interpolation errors.
+            // Independently evaluate quarter, half and three-quarter states.
+            for fraction in [0.25, 0.5, 0.75] {
+                let (reference, reference_error, _) = rkf45_step(y, t, h_cur * fraction, f);
+                let interpolated = dense.evaluate(fraction).expect("fraction is in [0,1]");
+                truncation_error =
+                    truncation_error.max(8.0 * scaled_error(&reference_error, y, &reference));
+                truncation_error = truncation_error
+                    .max(8.0 * scaled_error(&(interpolated - &reference), y, &reference));
+            }
+            if !truncation_error.is_finite() {
+                h_cur = (h_cur / 2.0).max(H_MIN);
+                continue;
+            }
+        }
+
         // Compute the proposed next step. Guard against truncation_error == 0
         // (which would otherwise make h_new = +inf) and clamp the proposal so
         // the controller cannot grow the step without bound on easy regions.
@@ -230,7 +296,7 @@ where
         } else {
             h_cur * H_GROWTH_CAP
         };
-        let h_proposed = h_proposed.min(h_cur * H_GROWTH_CAP).clamp(H_MIN, H_MAX);
+        let h_proposed = h_proposed.min(h_cur * H_GROWTH_CAP).clamp(H_MIN, max_step);
 
         if truncation_error > epsilon {
             // Halve the step size and retry — but if we have already hit the
@@ -243,11 +309,11 @@ where
                 };
                 return Ok((step, derivative_start));
             }
-            h_cur = (h_proposed / 2.0).clamp(H_MIN, H_MAX);
+            h_cur = (h_proposed / 2.0).clamp(H_MIN, max_step);
         } else {
             // step is accepted
             let h_next = if truncation_error / epsilon < ERROR_RATIO_SMALL_ERROR {
-                (h_cur * H_GROWTH_CAP).clamp(H_MIN, H_MAX)
+                (h_cur * H_GROWTH_CAP).clamp(H_MIN, max_step)
             } else {
                 h_proposed
             };
@@ -266,6 +332,75 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gr21_scaled_rms_preserves_small_components_and_zero_scale() {
+        use nalgebra::Vector2;
+        let old = Vector2::new(1e12, 0.0);
+        let new = old;
+        let error = Vector2::new(1000.0, 1e-5);
+        let norm = super::scaled_error(&error, &old, &new);
+        assert!(norm > 7e-6 && norm < 8e-6);
+        assert_eq!(super::scaled_error(&Vector2::zeros(), &old, &new), 0.0);
+        assert!(super::scaled_error(&Vector2::new(f64::NAN, 0.0), &old, &new).is_infinite());
+        let enormous = Vector2::repeat(1e300);
+        assert!(super::scaled_error(&enormous, &enormous, &enormous).is_finite());
+    }
+
+    #[test]
+    fn gr21_quarter_checks_reject_hidden_dense_output_error() {
+        use nalgebra::{Const, Vector1};
+        struct Polynomial;
+        impl super::OdeFunction<Const<1>> for Polynomial {
+            fn apply(&self, t: f64, _: &Vector1<f64>) -> Vector1<f64> {
+                // y=t^2(1-t)^2(t-1/2); endpoints/derivatives and midpoint
+                // vanish, while quarter points do not.
+                Vector1::new(5.0 * t.powi(4) - 10.0 * t.powi(3) + 6.0 * t * t - t)
+            }
+        }
+        let (dense, _) = super::rkf45_dense_with_limit(
+            &Vector1::zeros(),
+            0.0,
+            1.0,
+            1e-9,
+            &Polynomial,
+            1.0,
+            0.01,
+        )
+        .unwrap();
+        assert!(dense.step_size() < 1.0);
+        for fraction in [0.25, 0.5, 0.75] {
+            let t = fraction * dense.step_size();
+            let expected = t * t * (1.0 - t).powi(2) * (t - 0.5);
+            assert!((dense.evaluate(fraction).unwrap()[0] - expected).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn gr21_relative_control_tracks_mixed_scale_exponential() {
+        use nalgebra::{Const, Vector2};
+        struct Growth;
+        impl super::OdeFunction<Const<2>> for Growth {
+            fn apply(&self, _: f64, y: &Vector2<f64>) -> Vector2<f64> {
+                *y
+            }
+        }
+        let mut y = Vector2::new(1e8, 1.0);
+        let mut t = 0.0;
+        let mut h: f64 = 0.1;
+        for _ in 0..1000 {
+            if t >= 1.0 {
+                break;
+            }
+            let step = super::rkf45(&y, t, h.min(1.0 - t), 1e-10, &Growth).unwrap();
+            t += step.h_taken;
+            h = step.h_next;
+            y = step.state;
+        }
+        assert!(t >= 1.0);
+        assert!((y[0] / 1e8 - std::f64::consts::E).abs() < 1e-8);
+        assert!((y[1] - std::f64::consts::E).abs() < 1e-8);
+    }
+
     use crate::rendering::integration::runge_kutta::{
         AcceptedStep, OdeFunction, rkf45, rkf45_with_dense_output,
     };

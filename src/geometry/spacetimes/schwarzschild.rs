@@ -111,6 +111,10 @@ impl HasChart for Schwarzschild {
 }
 
 impl Geometry for Schwarzschild {
+    fn weak_field_step_scale(&self) -> Option<f64> {
+        Some(self.radius.abs())
+    }
+
     /// Computes orthonormal tetrad for an observer at position.
     ///
     /// Note: The timelike basis vector e_t corresponds to a freely falling observer.
@@ -425,8 +429,8 @@ mod tests {
     use crate::rendering::camera::Camera;
     use crate::rendering::camera::debug::save_rays_to_file;
     use crate::rendering::integration::integrator::StopReason;
-    use crate::rendering::ray::{IntegratedRay, Ray};
     use crate::rendering::integration::runge_kutta::OdeFunction;
+    use crate::rendering::ray::{IntegratedRay, Ray};
     use crate::rendering::scene;
     use crate::rendering::scene::Scene;
     use crate::rendering::scene::test_scene::CELESTIAL_SPHERE_RADIUS;

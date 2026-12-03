@@ -318,6 +318,10 @@ impl HasChart for Kerr {
 }
 
 impl Geometry for Kerr {
+    fn weak_field_step_scale(&self) -> Option<f64> {
+        Some(self.radius.abs().max(self.a.abs()))
+    }
+
     fn get_tetrad_at(&self, position: &Point<KerrChart>) -> Tetrad<KerrChart> {
         let x = position[1];
         let y = position[2];

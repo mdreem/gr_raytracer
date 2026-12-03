@@ -1,18 +1,19 @@
 use crate::geometry::coordinates::chart::{Chart, GeometryChart};
 use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
-use crate::geometry::geometry::{GeodesicSolver, Geometry};
+#[cfg(test)]
+use crate::geometry::geometry::GeodesicSolver;
+use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
 use crate::geometry::quotient::Walls;
 use crate::rendering::error::RaytracerError;
 #[cfg(test)]
 use crate::rendering::integration::dense_output::DenseRaySegment;
+use crate::rendering::integration::dense_output::HermiteDenseOutput;
 use crate::rendering::integration::integrator::StopReason::{
     CelestialSphereReached, CoordinateIsNan, HorizonReached,
 };
-#[cfg(test)]
-use crate::rendering::integration::runge_kutta::rkf45_with_dense_output;
-use crate::rendering::integration::runge_kutta::{AcceptedStep, rkf45};
+use crate::rendering::integration::runge_kutta::rkf45_dense_with_limit;
 use crate::rendering::integration::state::{EquationOfMotionState, get_position};
 use crate::rendering::ray::{IntegratedRay, Ray};
 use log::debug;
@@ -101,6 +102,7 @@ pub struct IntegrationConfiguration {
     max_radius_sq: f64,
     step_size: f64,
     epsilon: f64,
+    allow_large_steps: bool,
 }
 
 impl IntegrationConfiguration {
@@ -113,6 +115,7 @@ impl IntegrationConfiguration {
         IntegrationConfiguration {
             max_steps,
             max_radius_sq: max_radius * max_radius,
+            allow_large_steps: true,
             step_size,
             epsilon,
         }
@@ -131,40 +134,13 @@ pub enum IntegrationError {
     TooManyWalls,
 }
 
-/// How the integrator advances by one accepted step. Rendering uses `Plain`; tests keep the
-/// Hermite curve of every step with `DenseOutput`.
+/// Optional recording of the same accepted output segments for dense tests.
 trait Stepper<C: Chart> {
-    /// The integrator now uses the solver the geometry creates from `momentum`: at the start
-    /// and after each chart switch.
     fn solver_created(&mut self, _momentum: &FourVector<C>) {}
-
-    /// One accepted step from `y` at `t`.
-    fn advance(
-        &mut self,
-        y: &EquationOfMotionState,
-        t: f64,
-        h: f64,
-        epsilon: f64,
-        solver: &dyn GeodesicSolver<Chart = C>,
-        step: usize,
-    ) -> Result<AcceptedStep<Const<8>>, RaytracerError>;
+    fn record(&mut self, _output: HermiteDenseOutput<Const<8>>, _step: usize) {}
 }
-
 struct Plain;
-
-impl<C: Chart> Stepper<C> for Plain {
-    fn advance(
-        &mut self,
-        y: &EquationOfMotionState,
-        t: f64,
-        h: f64,
-        epsilon: f64,
-        solver: &dyn GeodesicSolver<Chart = C>,
-        _step: usize,
-    ) -> Result<AcceptedStep<Const<8>>, RaytracerError> {
-        rkf45(y, t, h, epsilon, solver)
-    }
-}
+impl<C: Chart> Stepper<C> for Plain {}
 
 /// A ray, the Hermite curves of its steps and why it stopped.
 #[cfg(test)]
@@ -189,29 +165,47 @@ impl<G: Geometry> Stepper<G::Chart> for DenseOutput<'_, G> {
         self.solver = Some(Rc::from(self.geometry.get_geodesic_solver(momentum)));
     }
 
-    fn advance(
-        &mut self,
-        y: &EquationOfMotionState,
-        t: f64,
-        h: f64,
-        epsilon: f64,
-        solver: &dyn GeodesicSolver<Chart = G::Chart>,
-        step: usize,
-    ) -> Result<AcceptedStep<Const<8>>, RaytracerError> {
-        let (output, h_next) = rkf45_with_dense_output(y, t, h, epsilon, solver)?;
-        let accepted = AcceptedStep {
-            state: *output.end_state(),
-            h_taken: output.step_size(),
-            h_next,
-        };
+    fn record(&mut self, output: HermiteDenseOutput<Const<8>>, step: usize) {
         let decoder = Rc::clone(self.solver.as_ref().expect("solver_created comes first"));
         self.segments
             .push(DenseRaySegment::new(output, decoder, step));
-        Ok(accepted)
     }
 }
 
 impl<G: Geometry> Integrator<'_, G> {
+    /// Limit parameter steps using Cartesian travel speed, including the
+    /// affine/Mino conversion. Output remains no coarser than legacy steps
+    /// and one spatial unit. Inbound steps cannot jump into the strong field.
+    fn step_limits(
+        &self,
+        position: &Point<G::Chart>,
+        momentum: &FourVector<G::Chart>,
+    ) -> (f64, f64) {
+        if !self.integration_configuration.allow_large_steps {
+            return (1.0, 1.0);
+        }
+        let Some(scale) = self.geometry.weak_field_step_scale() else {
+            return (1.0, 1.0);
+        };
+        if self.geometry.quotient().is_some() {
+            return (1.0, 1.0);
+        }
+        let r = self.geometry.get_radial_coordinate(position);
+        let speed = momentum.to_cartesian().get_spatial_vector().norm()
+            * self.geometry.step_parameter_scale(position).abs();
+        if !r.is_finite() || !speed.is_finite() || speed <= 0.0 || r <= 100.0 * scale {
+            return (1.0, 1.0);
+        }
+        let output = (1.0 / speed).min(1.0).max(1e-12);
+        let distance = if scale == 0.0 {
+            64.0
+        } else {
+            (0.01 * (r - 100.0 * scale)).min(64.0)
+        };
+        let maximum = (distance / speed).min(64.0).max(output);
+        (maximum, output)
+    }
+
     pub fn integrate(
         &self,
         ray: &Ray<G::Chart>,
@@ -278,94 +272,107 @@ impl<G: Geometry> Integrator<'_, G> {
         let mut h = self.integration_configuration.step_size;
         let mut previous_chart = initial_chart;
         for i in 1..self.integration_configuration.max_steps {
-            let last_y = y;
-            let accepted = stepper.advance(
+            let last = result.last().expect("initial step exists");
+            let (max_step, output_step) = self.step_limits(&last.x, &last.p);
+            let (output, next_h) = rkf45_dense_with_limit(
                 &y,
                 t,
                 h,
                 self.integration_configuration.epsilon,
                 &*geodesic_solver,
-                i - 1,
+                max_step,
+                output_step,
             )?;
-            y = accepted.state;
-            // Advance the solver parameter by the step actually taken, and carry
-            // the controller's suggestion into the next iteration.
-            t += accepted.h_taken;
-            h = accepted.h_next;
-
-            let mut step = Step {
-                x: Point::new(y[0], y[1], y[2], y[3], previous_chart),
-                p: geodesic_solver.momentum_from_state(&y),
-                t,
-                step: i,
-                walls: Walls::NONE,
-            };
-            // In a quotient space, carry a step that left the fundamental domain back in. A
-            // non-finite step is left for `should_stop`.
-            if let Some(quotient) = self.geometry.quotient()
-                && step.x.vector.iter().all(|c| c.is_finite())
-            {
-                let previous = &result.last().expect("the initial step is pushed above").x;
-                step = quotient.wrap(previous, &step)?;
-            }
-            let new_chart = self.geometry.integration_chart(&step.x);
-            if previous_chart != new_chart {
-                step = step.in_chart(new_chart);
-            }
-            if previous_chart != new_chart || !step.walls.is_empty() {
-                geodesic_solver = self.geometry.get_geodesic_solver(&step.p);
-                stepper.solver_created(&step.p);
-                y = geodesic_solver.create_initial_state(&step.p);
-            }
-            previous_chart = new_chart;
-            result.push(step);
-
-            #[cfg(debug_assertions)]
-            {
-                let (x, p) = {
-                    let step = result.last().expect("just pushed");
-                    (step.x, step.p)
+            h = next_h;
+            let pieces = (output.step_size() / output_step).ceil().max(1.0) as usize;
+            for piece in 0..pieces {
+                let last_y = y;
+                let subsegment = output.interval(
+                    piece as f64 / pieces as f64,
+                    (piece + 1) as f64 / pieces as f64,
+                );
+                y = *subsegment.end_state();
+                t = subsegment.start_time() + subsegment.step_size();
+                let step_index = result.len();
+                stepper.record(subsegment, step_index - 1);
+                let mut step = Step {
+                    x: Point::new(y[0], y[1], y[2], y[3], previous_chart),
+                    p: geodesic_solver.momentum_from_state(&y),
+                    t,
+                    step: step_index,
+                    walls: Walls::NONE,
                 };
-                let k_dot_k = self.geometry.inner_product(&x, &p, &p);
-                // For a photon, k.k should always be exactly 0.0
-                let k_drift = k_dot_k.abs();
-                if k_drift > max_k_dot_k_drift {
-                    max_k_dot_k_drift = k_drift;
-                }
-
-                let current_constants = self.geometry.get_constants_of_motion(&x, &p);
-
-                for (idx, ((_, initial_val), (_, current_val))) in initial_constants
-                    .as_slice()
-                    .iter()
-                    .zip(current_constants.as_slice().iter())
-                    .enumerate()
+                // In a quotient space, carry a step that left the fundamental domain back in. A
+                // non-finite step is left for `should_stop`.
+                if let Some(quotient) = self.geometry.quotient()
+                    && step.x.vector.iter().all(|c| c.is_finite())
                 {
-                    // Relative drift, falling back to absolute if initial value is 0
-                    let drift = if initial_val.abs() > 1e-12 {
-                        (current_val - initial_val).abs() / initial_val.abs()
-                    } else {
-                        (current_val - initial_val).abs()
+                    let previous = &result.last().expect("the initial step is pushed above").x;
+                    step = quotient.wrap(previous, &step)?;
+                }
+                let new_chart = self.geometry.integration_chart(&step.x);
+                if previous_chart != new_chart {
+                    step = step.in_chart(new_chart);
+                }
+                let restart = previous_chart != new_chart || !step.walls.is_empty();
+                if restart {
+                    geodesic_solver = self.geometry.get_geodesic_solver(&step.p);
+                    stepper.solver_created(&step.p);
+                    y = geodesic_solver.create_initial_state(&step.p);
+                }
+                previous_chart = new_chart;
+                result.push(step);
+
+                #[cfg(debug_assertions)]
+                {
+                    let (x, p) = {
+                        let step = result.last().expect("just pushed");
+                        (step.x, step.p)
                     };
-                    if drift > max_constant_drifts[idx] {
-                        max_constant_drifts[idx] = drift;
+                    let k_dot_k = self.geometry.inner_product(&x, &p, &p);
+                    // For a photon, k.k should always be exactly 0.0
+                    let k_drift = k_dot_k.abs();
+                    if k_drift > max_k_dot_k_drift {
+                        max_k_dot_k_drift = k_drift;
+                    }
+
+                    let current_constants = self.geometry.get_constants_of_motion(&x, &p);
+
+                    for (idx, ((_, initial_val), (_, current_val))) in initial_constants
+                        .as_slice()
+                        .iter()
+                        .zip(current_constants.as_slice().iter())
+                        .enumerate()
+                    {
+                        // Relative drift, falling back to absolute if initial value is 0
+                        let drift = if initial_val.abs() > 1e-12 {
+                            (current_val - initial_val).abs() / initial_val.abs()
+                        } else {
+                            (current_val - initial_val).abs()
+                        };
+                        if drift > max_constant_drifts[idx] {
+                            max_constant_drifts[idx] = drift;
+                        }
                     }
                 }
-            }
 
-            // TODO: Careful here once chart transitions are implemented/
-            match self.should_stop(&last_y, &y, i, new_chart) {
-                None => {}
-                Some(r) => {
-                    self.report_drifts(
-                        #[cfg(debug_assertions)]
-                        max_k_dot_k_drift,
-                        #[cfg(debug_assertions)]
-                        &initial_constants,
-                        #[cfg(debug_assertions)]
-                        &max_constant_drifts,
-                    );
-                    return Ok((IntegratedRay::new(result), Some(r)));
+                // TODO: Careful here once chart transitions are implemented/
+                match self.should_stop(&last_y, &y, i, new_chart) {
+                    None => {}
+                    Some(r) => {
+                        self.report_drifts(
+                            #[cfg(debug_assertions)]
+                            max_k_dot_k_drift,
+                            #[cfg(debug_assertions)]
+                            &initial_constants,
+                            #[cfg(debug_assertions)]
+                            &max_constant_drifts,
+                        );
+                        return Ok((IntegratedRay::new(result), Some(r)));
+                    }
+                }
+                if restart {
+                    break;
                 }
             }
         }
@@ -470,6 +477,146 @@ impl<G: Geometry> Integrator<'_, G> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gr21_weak_field_paths_match_tight_small_step_references() {
+        use crate::geometry::atlases::Atlas;
+        use crate::geometry::spacetimes::{kerr::Kerr, kerr_bl::KerrBL};
+        fn compare<G: Geometry>(geometry: &G, position: Point<G::Chart>) {
+            for direction in [-1.0, 1.0] {
+                let frame = geometry.get_tetrad_at(&position);
+                let spatial = frame.z.vector * (direction * 0.96) + frame.x.vector * 0.28;
+                let v = -frame.t.vector + spatial;
+                let ray = Ray::new(
+                    0,
+                    0,
+                    position,
+                    FourVector::new(v[0], v[1], v[2], v[3], position),
+                );
+                let config = IntegrationConfiguration::new(
+                    30_000,
+                    700.0,
+                    0.01,
+                    crate::cli::cli::DEFAULT_EPSILON,
+                );
+                let (path, stop) = Integrator::new(geometry, config.clone())
+                    .integrate(&ray)
+                    .unwrap();
+                let mut reference_config = config;
+                reference_config.allow_large_steps = false;
+                reference_config.epsilon = 1e-13;
+                let (reference, segments, reference_stop) =
+                    Integrator::new(geometry, reference_config)
+                        .integrate_with_dense_output(&ray)
+                        .unwrap();
+                assert_eq!(stop, reference_stop);
+                assert_eq!(stop, Some(StopReason::CelestialSphereReached));
+                let end = reference.steps.last().unwrap().t;
+                let mut index = 0;
+                for sample in path.steps.iter().step_by(7).filter(|s| s.t < end) {
+                    while index + 1 < segments.len() && reference.steps[index + 1].t < sample.t {
+                        index += 1;
+                    }
+                    let dense = segments[index].output();
+                    let fraction =
+                        ((sample.t - dense.start_time()) / dense.step_size()).clamp(0.0, 1.0);
+                    let expected = segments[index].sample(fraction).unwrap();
+                    let position_error =
+                        (sample.x.to_cartesian().vector - expected.x.to_cartesian().vector).norm();
+                    let momentum_error =
+                        (sample.p.to_cartesian().vector - expected.p.to_cartesian().vector).norm();
+                    assert!(
+                        position_error < 2e-5,
+                        "position error {position_error}, t={}",
+                        sample.t
+                    );
+                    assert!(momentum_error < 2e-7, "momentum error {momentum_error}");
+                }
+            }
+        }
+        let schwarzschild = Schwarzschild::new(1.0, 1e-4);
+        compare(&schwarzschild, Point::new_spherical(0.0, 600.0, 1.2, 0.3));
+        let bl = KerrBL::new(1.0, 0.499, 1e-4);
+        let position = Point::new_boyer_lindquist(0.499, 1.0, 0.0, 600.0, 1.2, 0.3);
+        compare(&bl, position);
+        let ks = Kerr::new(1.0, 0.499, 1e-4);
+        let position = position
+            .chart
+            .transition_point(&position, ks.kerr_schild_chart());
+        compare(&ks, position);
+    }
+
+    #[test]
+    fn gr21_flat_escape_uses_fewer_solves_without_long_intersection_segments() {
+        use crate::geometry::spacetimes::euclidean::EuclideanSpace;
+        let geometry = EuclideanSpace::new();
+        let position = Point::new_cartesian(0.0, 2.0, 0.0, 0.0);
+        let ray = Ray::new(
+            0,
+            0,
+            position,
+            FourVector::new(-1.0, 1.0, 0.0, 0.0, position),
+        );
+        let config = IntegrationConfiguration::new(512, 15_000.0, 0.01, 1e-9);
+        let (path, stop) = Integrator::new(&geometry, config.clone())
+            .integrate(&ray)
+            .unwrap();
+        assert_eq!(stop, Some(StopReason::CelestialSphereReached));
+        for pair in path.steps.windows(2) {
+            assert!(pair[1].t - pair[0].t <= 1.0 + 1e-10);
+            assert!((pair[1].x[1] - pair[0].x[1]).abs() <= 1.0 + 1e-10);
+            assert!((pair[1].x[1] - (2.0 + pair[1].t)).abs() < 1e-8);
+        }
+        // A distant grazing sphere lies inside a large accepted ODE step.
+        // Intersection consumers still receive the short, accurate output path.
+        use crate::scene_objects::{
+            hittable::{Hittable, Segment},
+            sphere::Sphere,
+        };
+        let sphere = Sphere::new(
+            1.0,
+            std::sync::Arc::new(crate::rendering::texture::BlackBodyMapper::new(0.0)),
+            Point::new_cartesian(0.0, 10_000.0, 0.999, 0.0),
+            5000.0,
+        );
+        let hit = path
+            .steps
+            .windows(2)
+            .find_map(|pair| {
+                sphere.intersects(&Segment::new(&pair[0], &pair[1], &geometry), &geometry)
+            })
+            .expect("grazing sphere must not be skipped");
+        let expected = 10_000.0 - (1.0 - 0.999_f64.powi(2)).sqrt();
+        assert!((hit.intersection_point[1] - expected).abs() < 1e-8);
+
+        let mut conservative = config;
+        conservative.allow_large_steps = false;
+        let (_, stop) = Integrator::new(&geometry, conservative)
+            .integrate(&ray)
+            .unwrap();
+        assert_eq!(stop, None); // legacy cap cannot cover 15,000 units in 512 solves
+    }
+
+    #[test]
+    fn gr21_weak_field_policy_accounts_for_mino_time_and_strong_field() {
+        use crate::geometry::spacetimes::kerr_bl::KerrBL;
+        let geometry = KerrBL::new(2.0, 0.998, 1e-5);
+        let config = IntegrationConfiguration::new(1000, 15_000.0, 0.01, 1e-9);
+        let integrator = Integrator::new(&geometry, config);
+        for (r, large) in [(10.0, false), (1000.0, true)] {
+            let position =
+                Point::new_boyer_lindquist(0.998, 2.0, 0.0, r, std::f64::consts::FRAC_PI_2, 0.0);
+            let momentum = FourVector::new(-1.0, 1.0, 0.0, 0.0, position);
+            let (cap, output) = integrator.step_limits(&position, &momentum);
+            if large {
+                assert!(cap > output && cap < 1e-4);
+                assert!(output < 1e-5);
+                assert!(cap * geometry.step_parameter_scale(&position) <= 10.0);
+            } else {
+                assert_eq!((cap, output), (1.0, 1.0));
+            }
+        }
+    }
+
     use super::*;
     use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
 

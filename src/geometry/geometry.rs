@@ -152,6 +152,13 @@ pub trait Geometry: HasChart + InnerProduct + SupportQuantities + Signature + Sy
     fn integration_chart(&self, position: &Point<Self::Chart>) -> Self::Chart {
         position.chart.best_chart(position)
     }
+    /// Characteristic mass/spin length for independently checked enlarged
+    /// integration steps outside 100 times this scale. Zero denotes flat space.
+    /// None retains the conservative policy (including quotient geometries).
+    fn weak_field_step_scale(&self) -> Option<f64> {
+        None
+    }
+
     /// d(affine parameter)/d(`Step::t`) at `position`: 1 for solvers that integrate in the
     /// affine parameter, Σ for ones that integrate in Mino time (KerrBL).
     fn step_parameter_scale(&self, _position: &Point<Self::Chart>) -> f64 {
