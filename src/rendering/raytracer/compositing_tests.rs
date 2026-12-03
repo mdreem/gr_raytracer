@@ -135,7 +135,7 @@ fn scene_volume_preserves_marched_light_with_or_without_a_background() {
         0.01,
         0.5,
         10.0,
-        1000.0,
+        Some(1000.0),
         0.4,
         0.0,
         Vector3::repeat(1.0),

@@ -95,7 +95,7 @@ pub struct VolumetricDisc {
     step_size: f64,
     thickness: f64,
     density_multiplier: f64,
-    brightness_reference_temperature: f64,
+    brightness_reference_temperature: Option<f64>,
     absorption: f64,
     scattering: f64,
     noise_scale: Vector3<f64>,
@@ -132,7 +132,7 @@ impl VolumetricDisc {
         step_size: f64,
         thickness: f64,
         density_multiplier: f64,
-        brightness_reference_temperature: f64,
+        brightness_reference_temperature: Option<f64>,
         absorption: f64,
         scattering: f64,
         noise_scale: Vector3<f64>,
@@ -388,9 +388,11 @@ impl VolumetricDisc {
                     },
                 )?;
 
-                // Apply the configured artistic temperature weighting.
-                let intensity_factor =
-                    (temperature / self.brightness_reference_temperature).powi(4);
+                // The mapper already supplies physical radiance. Extra temperature
+                // weighting is artistic and only applied when explicitly configured.
+                let intensity_factor = self
+                    .brightness_reference_temperature
+                    .map_or(1.0, |reference| (temperature / reference).powi(4));
                 // In a volume, texture alpha is a local density mask, not an
                 // extra surface opacity. It scales extinction and emission
                 // together; alpha=0 leaves no gas interaction in this cell.
@@ -943,12 +945,102 @@ mod tests {
             0.01,
             0.5,
             10.0,
-            1000.0,
+            Some(1000.0),
             0.2,
             0.2,
             Vector3::new(1.0, 1.0, 1.0),
             1.0,
         )
+    }
+
+    #[test]
+    fn gr5_default_planck_emission_and_explicit_artistic_weighting() {
+        use crate::configuration::{ObjectsConfig, RenderConfig};
+        use crate::rendering::light::temperature::ConstantTemperatureComputer;
+        use crate::rendering::texture::BlackBodyMapper;
+        use approx::assert_relative_eq;
+
+        // Exercise the actual omitted-field configuration default.
+        let scene = include_str!("../../scene-definitions/schwarzschild-volumetric-stony.toml")
+            .lines()
+            .filter(|line| !line.starts_with("brightness_reference_temperature ="))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let config: RenderConfig = toml::from_str(&scene).unwrap();
+        let ObjectsConfig::VolumetricDisc {
+            brightness_reference_temperature: default_reference,
+            ..
+        } = config.objects[0]
+        else {
+            panic!("expected volumetric disc")
+        };
+        assert_eq!(default_reference, None);
+        let mapper = Arc::new(BlackBodyMapper::new(0.0));
+        let geometry = EuclideanSpace::new();
+        let p = Vector3::new(2.0, 0.0, 0.0);
+        for temperature in [3000.0_f64, 6000.0] {
+            for redshift in [0.7, 1.0, 1.4] {
+                for reference in [default_reference, Some(2000.0)] {
+                    let mut disc = create_disc();
+                    disc.brightness_reference_temperature = reference;
+                    disc.texture_mapper = mapper.clone();
+                    disc.temperature_computer =
+                        Box::new(ConstantTemperatureComputer::new(temperature));
+                    disc.absorption = 0.4;
+                    disc.scattering = 0.2;
+                    disc.flux_scale = 2.5;
+                    disc.step_size = 0.25;
+                    let mut frequency = unit_frequency();
+                    frequency.observer_energy = redshift; // static Euclidean emitter energy = 1
+                    let mut state = SegmentState {
+                        distance_accumulated: 0.0,
+                        radiance: Radiance::TRANSPARENT,
+                    };
+                    // Fixed-position samples hold density/T/g constant and still
+                    // exercise production cell transfer and front-to-back composition.
+                    for _ in 0..4 {
+                        disc.march_constant_step(
+                            &p,
+                            &geometry,
+                            &frequency,
+                            1.0,
+                            &mut state,
+                            CartesianChart::Cartesian,
+                        )
+                        .unwrap();
+                    }
+                    let sigma_t = disc.absorption + disc.scattering;
+                    let tau = disc.compute_density(&p) * sigma_t;
+                    assert!(tau > 0.0);
+                    let planck = mapper
+                        .color_at_uv(
+                            &disc.get_uv(&p),
+                            &TemperatureData {
+                                temperature,
+                                redshift,
+                            },
+                        )
+                        .unwrap()
+                        .as_vector();
+                    let artistic_factor = if reference.is_some() {
+                        (temperature / 2000.0).powi(4)
+                    } else {
+                        1.0
+                    };
+                    let expected = planck
+                        * (disc.absorption / sigma_t)
+                        * -(-tau).exp_m1()
+                        * 2.5
+                        * artistic_factor;
+                    assert_relative_eq!(state.radiance.as_vector(), expected, max_relative = 1e-12);
+                    assert_relative_eq!(
+                        state.radiance.transmittance,
+                        (-tau).exp(),
+                        max_relative = 1e-12
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1103,7 +1195,7 @@ mod tests {
             0.01,
             0.5,
             10.0,
-            1000.0,
+            Some(1000.0),
             0.0, // absorption: none
             0.4, // scattering only
             Vector3::new(1.0, 1.0, 1.0),
@@ -1139,7 +1231,7 @@ mod tests {
             0.01,
             0.5,
             10.0,
-            1000.0,
+            Some(1000.0),
             0.0,
             0.0,
             Vector3::new(1.0, 1.0, 1.0),
@@ -1176,7 +1268,7 @@ mod tests {
             0.01,
             0.5,
             10.0,
-            1000.0,
+            Some(1000.0),
             0.2,
             0.2,
             Vector3::new(1.0, 1.0, 1.0),
@@ -1338,7 +1430,7 @@ mod tests {
             0.01,
             0.5,
             1e6, // very dense
-            1000.0,
+            Some(1000.0),
             5.0,
             5.0,
             Vector3::new(1.0, 1.0, 1.0),

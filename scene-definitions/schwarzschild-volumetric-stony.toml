@@ -19,6 +19,7 @@ max_steps = 50000
 step_size = 0.002
 thickness = 0.2
 density_multiplier = 300.0
+# Explicit artistic (T / T_ref)^4 emission boost; omit for physical Planck emission.
 brightness_reference_temperature = 900.0
 absorption = 0.4
 scattering = 0.2
