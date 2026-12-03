@@ -369,6 +369,10 @@ impl HasChart for KerrBL {
 }
 
 impl Geometry for KerrBL {
+    fn weak_field_step_scale(&self) -> Option<f64> {
+        Some(self.radius.abs().max(self.a.abs()))
+    }
+
     fn validate_camera_position(
         &self,
         position: &Point<KerrChart>,

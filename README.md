@@ -87,7 +87,12 @@ image can be reproduced. A `.hdr` cannot carry this as metadata.
 
 ### Accuracy
 
-`--epsilon` is the integrator's error tolerance per step and defaults to `1e-9`.
+`--epsilon` supplies both the absolute and relative component tolerances for the
+integrator's scaled RMS error and defaults to `1e-11`. This replaces the previous
+unscaled absolute norm; the old `1e-9` value is not an equivalent relative tolerance.
+In flat space and the weak black-hole far field, independently checked larger ODE
+steps produce short Hermite interpolation segments for object intersections.
+`--max-steps` counts accepted ODE steps, not these output segments.
 Near the photon orbit a ray's deviation grows several hundredfold per loop
 around the hole, so a looser tolerance changes how many loops a ray makes and
 where it crosses the disc. At `1e-5`, the old default, this painted false

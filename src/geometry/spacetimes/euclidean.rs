@@ -78,6 +78,10 @@ impl HasChart for EuclideanSpace {
 }
 
 impl Geometry for EuclideanSpace {
+    fn weak_field_step_scale(&self) -> Option<f64> {
+        Some(0.0)
+    }
+
     /// Returns a local tetrad (orthonormal basis) at the given position.
     ///
     /// The tetrad is constructed from the spherical coordinate unit vectors as follows:

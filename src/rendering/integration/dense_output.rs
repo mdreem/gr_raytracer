@@ -55,6 +55,18 @@ where
         }
     }
 
+    /// Restrict the same cubic to an interval, preserving exact endpoints.
+    pub(crate) fn interval(&self, start: f64, end: f64) -> Self {
+        Self::new(
+            self.start_time + start * self.step_size,
+            (end - start) * self.step_size,
+            self.evaluate(start).unwrap(),
+            self.evaluate(end).unwrap(),
+            self.derivative(start).unwrap(),
+            self.derivative(end).unwrap(),
+        )
+    }
+
     pub fn start_time(&self) -> f64 {
         self.start_time
     }
