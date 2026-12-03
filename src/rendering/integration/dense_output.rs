@@ -5,15 +5,24 @@
 //! data, not the RK method's fifth-order continuous extension. The RK endpoint
 //! error estimate does not bound the error inside this interpolant.
 
+#[cfg(test)]
 use crate::geometry::coordinates::chart::GeometryChart;
+#[cfg(test)]
 use crate::geometry::coordinates::conversion::CartesianConvertible;
+#[cfg(test)]
 use crate::geometry::geometry::GeodesicSolver;
+#[cfg(test)]
 use crate::geometry::quotient::Walls;
 use crate::rendering::integration::hermite::hermite_coefficients;
+#[cfg(test)]
 use crate::rendering::integration::integrator::Step;
+#[cfg(test)]
 use crate::rendering::integration::state::get_position;
+#[cfg(test)]
+use nalgebra::Const;
 use nalgebra::allocator::Allocator;
-use nalgebra::{Const, DefaultAllocator, Dim, OVector};
+use nalgebra::{DefaultAllocator, Dim, OVector};
+#[cfg(test)]
 use std::rc::Rc;
 
 /// Endpoint states and ODE derivatives for a single accepted step.
@@ -134,12 +143,14 @@ where
 /// Solver state is not always `(position, momentum)`: Kerr BL stores Mino-time
 /// radial and polar velocities. Keep the original solver to decode it correctly,
 /// even after the integrator switches to a different chart and solver.
+#[cfg(test)]
 pub struct DenseRaySegment<C: CartesianConvertible> {
     output: HermiteDenseOutput<Const<8>>,
     solver: Rc<dyn GeodesicSolver<Chart = C>>,
     step: usize,
 }
 
+#[cfg(test)]
 impl<C: CartesianConvertible> DenseRaySegment<C> {
     pub(crate) fn new(
         output: HermiteDenseOutput<Const<8>>,
@@ -171,6 +182,7 @@ impl<C: CartesianConvertible> DenseRaySegment<C> {
     }
 }
 
+#[cfg(test)]
 impl<C: GeometryChart> DenseRaySegment<C> {
     /// Evaluate first, then perform an exact atlas transition. Interpolating
     /// already-transformed endpoints would generally describe a different curve.

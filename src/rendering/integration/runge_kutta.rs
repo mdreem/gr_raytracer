@@ -60,6 +60,7 @@ const CONVERGENCY_ORDER: f64 = 5.0;
 const ERROR_RATIO_SMALL_ERROR: f64 = 1e-5;
 const MAX_RETRY_STEP: i32 = 100;
 /// Conservative default for callers without a geometry-specific policy.
+#[cfg(test)]
 const H_MAX: f64 = 1.0;
 /// Lower bound on a single step. If the controller demands a smaller step,
 /// we accept a finite solution at hand rather than spinning to
@@ -131,6 +132,7 @@ where
 }
 
 /// Advance the ODE by one adaptive RKF45 step.
+#[cfg(test)]
 pub fn rkf45<D: Dim>(
     y: &OVector<f64, D>,
     t: f64,

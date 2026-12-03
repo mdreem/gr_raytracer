@@ -465,7 +465,7 @@ mod tests {
     ) -> Vec<Step<PoincareBallChart>> {
         let integrator = Integrator::new(
             geometry,
-            IntegrationConfiguration::new(100_000, escape, 0.01, 1e-9),
+            IntegrationConfiguration::new(100_000, escape, 0.01, crate::cli::cli::DEFAULT_EPSILON),
         );
         integrator.integrate(ray).unwrap().0.steps
     }

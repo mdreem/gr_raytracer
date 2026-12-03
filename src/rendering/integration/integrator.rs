@@ -1,7 +1,9 @@
 use crate::geometry::coordinates::chart::{Chart, GeometryChart};
 use crate::geometry::coordinates::conversion::CartesianConvertible;
 use crate::geometry::four_vector::FourVector;
-use crate::geometry::geometry::{GeodesicSolver, Geometry};
+#[cfg(test)]
+use crate::geometry::geometry::GeodesicSolver;
+use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
 use crate::geometry::quotient::Walls;
 use crate::rendering::error::RaytracerError;
