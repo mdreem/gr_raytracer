@@ -470,7 +470,9 @@ pub enum ObjectsConfig {
         step_size: f64,
         thickness: f64,
         density_multiplier: f64,
-        brightness_reference_temperature: f64,
+        /// Optional artistic (T / T_ref)^4 emission weighting. Omit for physical emission.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brightness_reference_temperature: Option<f64>,
         absorption: f64,
         scattering: f64,
         noise_scale: (f64, f64, f64),

@@ -576,11 +576,12 @@ where
                         step_size
                     )));
                 }
-                if brightness_reference_temperature <= 0.0 {
-                    return Err(RaytracerError::InvalidConfiguration(format!(
-                        "VolumetricDisc requires brightness_reference_temperature > 0 (got brightness_reference_temperature={}).",
-                        brightness_reference_temperature
-                    )));
+                if let Some(reference) = brightness_reference_temperature {
+                    if !reference.is_finite() || reference <= 0.0 {
+                        return Err(RaytracerError::InvalidConfiguration(format!(
+                            "VolumetricDisc requires brightness_reference_temperature to be finite and > 0 when supplied (got {reference})."
+                        )));
+                    }
                 }
                 if absorption < 0.0 {
                     return Err(RaytracerError::InvalidConfiguration(format!(
@@ -795,6 +796,82 @@ mod tests {
     use crate::geometry::spacetimes::kerr::Kerr;
     use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
     use std::f64::consts::PI;
+
+    #[test]
+    fn gr5_optional_reference_parses_builds_and_validates() {
+        use crate::cli::cli::App;
+        use clap::Parser;
+        let template = include_str!("../../scene-definitions/schwarzschild-volumetric-stony.toml");
+        for (setting, valid) in [
+            ("", true),
+            ("900.0", true),
+            ("0.0", false),
+            ("-1.0", false),
+            ("nan", false),
+            ("inf", false),
+            ("-inf", false),
+        ] {
+            let replacement = if setting.is_empty() {
+                String::new()
+            } else {
+                format!("brightness_reference_temperature = {setting}")
+            };
+            let mut config: RenderConfig = toml::from_str(
+                &template.replace("brightness_reference_temperature = 900.0", &replacement),
+            )
+            .unwrap();
+            // Avoid the unrelated external sky bitmap when building the scene.
+            config.celestial_texture = TextureConfig::BlackBody {
+                beaming_exponent: 0.0,
+            };
+            let serialized = toml::to_string(&config).unwrap();
+            if setting.is_empty() {
+                assert!(!serialized.contains("brightness_reference_temperature"));
+            }
+            let geometry = EuclideanSpace::new();
+            let camera = Point::new_cartesian(0.0, 20.0, 0.0, 1.0);
+            let velocity =
+                resolve_camera_velocity(&geometry, &camera, &config.camera_velocity).unwrap();
+            let opts = App::try_parse_from(["gr_raytracer", "render"])
+                .unwrap()
+                .global_opts;
+            let result = create_scene(&geometry, camera, velocity, opts, config);
+            if valid {
+                assert!(result.is_ok(), "setting={setting}");
+            } else {
+                assert!(
+                    matches!(result, Err(RaytracerError::InvalidConfiguration(ref message))
+                    if message.contains("brightness_reference_temperature")),
+                    "setting={setting}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gr5_existing_volumetric_scenes_explicitly_keep_artistic_weighting() {
+        for (name, expected) in [
+            ("kerr-bl-volumetric-stony.toml", 1000.0),
+            ("kerr-bl-volumetric-streaky.toml", 1000.0),
+            ("kerr-volumetric-stony.toml", 1000.0),
+            ("kerr-volumetric-streaky.toml", 1000.0),
+            ("schwarzschild-volumetric-dense.toml", 650.0),
+            ("schwarzschild-volumetric-stony.toml", 900.0),
+            ("schwarzschild-volumetric-streaky.toml", 900.0),
+        ] {
+            let path = format!("{}/scene-definitions/{name}", env!("CARGO_MANIFEST_DIR"));
+            let config: RenderConfig =
+                toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let configuration::ObjectsConfig::VolumetricDisc {
+                brightness_reference_temperature,
+                ..
+            } = config.objects[0]
+            else {
+                panic!("expected volumetric disc in {name}")
+            };
+            assert_eq!(brightness_reference_temperature, Some(expected), "{name}");
+        }
+    }
 
     fn around(x: f64, y: f64, z: f64) -> [Point<CartesianChart>; 3] {
         [
