@@ -7,7 +7,7 @@ use crate::geometry::geometry::Geometry;
 use crate::rendering::error::RaytracerError;
 use crate::rendering::light::color::CIETristimulus;
 use crate::rendering::light::radiance::Radiance;
-use crate::rendering::scene::{EscapeInfo, RayClass, RaySample};
+use crate::rendering::scene::{EscapeInfo, RaySample};
 use crate::rendering::stars::star_catalog::Star;
 use log::{debug, warn};
 use nalgebra::Vector3;
@@ -189,17 +189,12 @@ impl<'a, G: Geometry> Raytracer<'a, G> {
         depth: usize,
     ) -> Result<Vector3<f64>, RaytracerError> {
         let color = match (
-            sample_tube.a.ray_class,
-            sample_tube.b.ray_class,
-            sample_tube.c.ray_class,
-            sample_tube.d.ray_class,
+            sample_tube.a.ray_class.escape_info(),
+            sample_tube.b.ray_class.escape_info(),
+            sample_tube.c.ray_class.escape_info(),
+            sample_tube.d.ray_class.escape_info(),
         ) {
-            (
-                RayClass::Escaped(a),
-                RayClass::Escaped(b),
-                RayClass::Escaped(c),
-                RayClass::Escaped(d),
-            ) => {
+            (Some(a), Some(b), Some(c), Some(d)) => {
                 let angles = [
                     sample_tube.a.accumulated_angular_distance,
                     sample_tube.b.accumulated_angular_distance,
@@ -255,29 +250,19 @@ impl<'a, G: Geometry> Raytracer<'a, G> {
                 ratio * self.compute_star_collection_data(&a, &b, &c, &d)
             }
             // The star layer only carries background starlight. A tube with no
-            // escaped corner sees no background (the hole or an opaque object
-            // fills it), so it contributes zero star flux; the object/shadow
-            // itself already comes from the base pass. Returning the corner's
-            // foreground colour here instead would leak that colour (e.g. the
-            // disc) into the star layer and paint a spurious rim along a
-            // silhouette, resolution-dependently.
-            (RayClass::Captured, RayClass::Captured, RayClass::Captured, RayClass::Captured)
-            | (RayClass::Hit, RayClass::Hit, RayClass::Hit, RayClass::Hit) => Vector3::zeros(),
-            // Mixed corners: subdivide so the escaped sub-tubes still gather
-            // their stars; if subdivision is capped, contribute no star flux
-            // rather than leaking foreground colour.
-            _ => {
-                let any_escaped = matches!(sample_tube.a.ray_class, RayClass::Escaped(_))
-                    || matches!(sample_tube.b.ray_class, RayClass::Escaped(_))
-                    || matches!(sample_tube.c.ray_class, RayClass::Escaped(_))
-                    || matches!(sample_tube.d.ray_class, RayClass::Escaped(_));
-                if any_escaped {
-                    self.subdivide(sample_tube, depth)?
-                        .unwrap_or(Vector3::zeros())
-                } else {
-                    Vector3::zeros()
-                }
-            }
+            // background-seeing corner (all captured by the hole or fully
+            // occluded by opaque foregrounds) contributes zero star flux; the
+            // foreground/shadow itself already comes from the base pass.
+            // Returning foreground colour here instead would leak it into the
+            // star layer and paint a spurious rim along a silhouette.
+            (None, None, None, None) => Vector3::zeros(),
+            // Mixed corners (at least one sees the celestial sphere and at
+            // least one is blocked): subdivide so the unoccluded sub-tubes
+            // still gather their stars; if subdivision is capped, contribute
+            // no star flux rather than leaking foreground colour.
+            _ => self
+                .subdivide(sample_tube, depth)?
+                .unwrap_or(Vector3::zeros()),
         };
         finite_tube_flux(color)
     }
@@ -413,10 +398,12 @@ impl<'a, G: Geometry> Raytracer<'a, G> {
             col - pixel_col as f64 + 0.5,
             row - pixel_row as f64 + 0.5,
         );
-        match self.scene.color_of_ray(&ray).ok()?.ray_class {
-            RayClass::Escaped(e) => Some(e.to_vec()),
-            _ => None,
-        }
+        self.scene
+            .color_of_ray(&ray)
+            .ok()?
+            .ray_class
+            .escape_info()
+            .map(|e| e.to_vec())
     }
 
     /// Points strictly after `d0` up to and including `d1`, following the true

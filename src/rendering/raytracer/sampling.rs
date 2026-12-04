@@ -538,14 +538,14 @@ mod tests {
         };
 
         assert!(should_supersample_pair(
-            &sample(2.0, 1.0, RayClass::Hit),
-            &sample(1.0, 1.0, RayClass::Hit),
+            &sample(2.0, 1.0, RayClass::Hit(None)),
+            &sample(1.0, 1.0, RayClass::Hit(None)),
             &config,
             1.0,
         ));
         assert!(should_supersample_pair(
-            &sample(2.0, 0.6, RayClass::Hit),
-            &sample(2.0, 0.9, RayClass::Hit),
+            &sample(2.0, 0.6, RayClass::Hit(None)),
+            &sample(2.0, 0.9, RayClass::Hit(None)),
             &config,
             1.0,
         ));
@@ -560,10 +560,41 @@ mod tests {
         };
 
         assert!(!should_supersample_pair(
-            &sample(1.0, 0.0, RayClass::Hit),
-            &sample(0.0, 1.0, RayClass::Hit),
+            &sample(1.0, 0.0, RayClass::Hit(None)),
+            &sample(0.0, 1.0, RayClass::Hit(None)),
             &config,
             1.0,
+        ));
+    }
+
+    #[test]
+    fn translucent_and_opaque_hits_share_hit_class_for_supersampling() {
+        let config = AdaptiveSamplingConfig {
+            luminance_contrast_threshold: 1.0,
+            opacity_contrast_threshold: 1.0,
+            ..Default::default()
+        };
+        let info = EscapeInfo {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+            redshift: 1.0,
+        };
+        let escaped = sample(0.0, 0.4, RayClass::Escaped(info));
+        let translucent_hit = sample(0.0, 0.6, RayClass::Hit(Some(info)));
+        let opaque_hit = sample(0.0, 1.0, RayClass::Hit(None));
+
+        assert!(should_supersample_pair(
+            &escaped,
+            &translucent_hit,
+            &config,
+            100.0
+        ));
+        assert!(!should_supersample_pair(
+            &translucent_hit,
+            &opaque_hit,
+            &config,
+            100.0
         ));
     }
 }

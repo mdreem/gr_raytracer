@@ -436,3 +436,107 @@ fn tube_bounds_reject_unrepresentable_refinement() {
     assert!(SampleTube::<CartesianChart>::from_buffer(&[], 0, 0, 0).is_none());
     assert!(SampleTube::from_buffer(&samples[..1], 0, 0, 1).is_none());
 }
+
+struct UniformTexture(CIETristimulus);
+
+impl TextureMap for UniformTexture {
+    fn color_at_uv(
+        &self,
+        _: &UVCoordinates,
+        _: &TemperatureData,
+    ) -> Result<CIETristimulus, RaytracerError> {
+        Ok(self.0)
+    }
+}
+
+#[test]
+fn translucent_foreground_attenuates_stars_continuously_across_hit_threshold() {
+    use crate::geometry::geometry::SupportQuantities;
+    use crate::scene_objects::disc::Disc;
+
+    let g = EuclideanSpace::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let base_renderer = renderer(&g, &calls, false);
+    // Pick a tube near the centre of the 32x32 frame and place a single star at
+    // its sky-direction centroid so the star lands strictly inside the tube.
+    let c = corners(&base_renderer, 15, 15);
+    let dirs = c.map(|s| s.ray_class.escape_info().unwrap().to_vec());
+    let star_dir = (dirs[0] + dirs[1] + dirs[2] + dirs[3]).normalize();
+    let make_catalog = || StarCatalog {
+        stars: Octree::new(vec![Star {
+            source_id: 42,
+            direction: star_dir,
+            g_mag: 0.0,
+            temperature: 5772.0,
+            emission_xyz: CIETristimulus::new(1.0, 1.0, 1.0, 1.0),
+        }]),
+    };
+
+    let render_pixel = |opacity: f64, curved: bool| -> Radiance {
+        let camera = Camera::new(
+            Point::new_cartesian(0.0, 0.0, 0.0, 10.0),
+            FourVector::new(
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                Point::new_cartesian(0.0, 0.0, 0.0, 10.0),
+            ),
+            0.7,
+            32,
+            32,
+            0.0,
+            0.0,
+            0.0,
+            &g,
+        )
+        .unwrap();
+        let mut objects = Objects::new(&g);
+        if opacity > 0.0 {
+            // Single z = 0 plane crossing covering the whole camera FOV.
+            objects.add_object(Box::new(Disc::new(
+                0.0,
+                100.0,
+                Arc::new(UniformTexture(CIETristimulus::new(0.2, 0.1, 0.05, opacity))),
+                g.get_temperature_computer(0.0, 0.0, 100.0).unwrap(),
+                1.0,
+            )));
+        }
+        let mut scene = Scene::new(
+            IntegrationConfiguration::new(100, 20.0, 0.01, 1e-8),
+            objects,
+            TextureData {
+                celestial_map: Arc::new(UniformTexture(CIETristimulus::new(0.0, 0.0, 0.0, 1.0))),
+            },
+            &g,
+            camera,
+            false,
+            0.0,
+        )
+        .with_star_catalog(Some(make_catalog()), 1.0, std::f64::consts::PI, 4);
+        scene.curved_star_membership = curved;
+        let rt = Raytracer::new(scene, ToneMappingMethod::Reinhard, 1.0);
+        let (buf, _) = rt
+            .render_section_to_radiance_buffer(15, 15, 17, 17)
+            .unwrap();
+        buf[0]
+    };
+
+    for curved in [false, true] {
+        let clear = render_pixel(0.0, curved);
+        assert!(
+            clear.y > 0.0,
+            "reference star must be gathered (curved={curved})"
+        );
+
+        for opacity in [0.4, 0.5, 0.65, 0.95] {
+            let actual = render_pixel(opacity, curved);
+            let fg_y = 0.1 * opacity;
+            let expected_y = fg_y + (1.0 - opacity) * clear.y;
+            assert_abs_diff_eq!(actual.y, expected_y, epsilon = 1e-6);
+        }
+
+        let opaque = render_pixel(1.0, curved);
+        assert_abs_diff_eq!(opaque.y, 0.1, epsilon = 1e-6);
+    }
+}
