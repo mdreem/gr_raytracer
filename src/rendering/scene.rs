@@ -52,20 +52,38 @@ impl EscapeInfo {
     }
 }
 
+/// Surviving foreground transmittance at or below which a foreground hit is
+/// treated as opaque to the background star layer (matches `VolumetricDisc`'s
+/// raymarch early-exit threshold).
+const OPAQUE_TRANSMITTANCE_THRESHOLD: f64 = 1e-5;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RayClass {
     Escaped(EscapeInfo),
     Captured,
-    Hit,
+    /// Foreground object crossed `object_hit_opacity_threshold`.
+    /// Carries the background `EscapeInfo` when the ray still reached the
+    /// celestial sphere with surviving transmittance (e.g. a semi-transparent
+    /// volumetric disc), or `None` when opaque or captured behind the object.
+    Hit(Option<EscapeInfo>),
+}
+
+impl RayClass {
+    /// Escape direction and redshift on the celestial sphere when background
+    /// light can reach the observer along this ray (either unoccluded or
+    /// through a semi-transparent foreground).
+    pub fn escape_info(self) -> Option<EscapeInfo> {
+        match self {
+            RayClass::Escaped(info) | RayClass::Hit(Some(info)) => Some(info),
+            RayClass::Captured | RayClass::Hit(None) => None,
+        }
+    }
 }
 
 #[cfg(test)]
 impl RayClass {
     pub fn escaped(self) -> Option<EscapeInfo> {
-        match self {
-            RayClass::Escaped(info) => Some(info),
-            _ => None,
-        }
+        self.escape_info()
     }
 }
 
@@ -227,7 +245,7 @@ impl<'a, G: Geometry> Scene<'a, G> {
             .redshift_computer
             .get_ray_frequency_data(ray, &velocity);
 
-        let mut object_opacity = 0.0;
+        let mut object_transmittance = 1.0;
         let mut intersections = Vec::new();
         let mut walls_crossed = 0;
         for (window_index, step_window) in steps.steps.windows(2).enumerate() {
@@ -245,8 +263,7 @@ impl<'a, G: Geometry> Scene<'a, G> {
                     intersection_color.faded(self.wrap_fade.powi((walls_crossed + walls) as i32))
                 };
                 intersections.push(intersection_color);
-                let alpha = intersection_color.opacity();
-                object_opacity = alpha + object_opacity * (1.0 - alpha);
+                object_transmittance *= intersection_color.transmittance;
             }
             walls_crossed += step.walls.len();
         }
@@ -327,8 +344,20 @@ impl<'a, G: Geometry> Scene<'a, G> {
             result = color.over(result)
         }
 
+        let object_opacity = 1.0 - object_transmittance;
         if object_opacity >= self.adaptive_sampling.object_hit_opacity_threshold {
-            ray_class = RayClass::Hit;
+            // Keep background escape info for semi-transparent foregrounds so
+            // starlight is smoothly attenuated by `color.transmittance` rather
+            // than dropping abruptly to zero at `object_hit_opacity_threshold`.
+            let background_escape = match ray_class {
+                RayClass::Escaped(info)
+                    if object_transmittance > OPAQUE_TRANSMITTANCE_THRESHOLD =>
+                {
+                    Some(info)
+                }
+                _ => None,
+            };
+            ray_class = RayClass::Hit(background_escape);
         }
 
         let accumulated_angular_distance = compute_accumulated_angular_distance(&steps.steps);
@@ -566,7 +595,7 @@ mod tests {
         let ray = scene.camera.get_ray_for(5, 5);
         let sample = scene.color_of_ray(&ray).unwrap();
 
-        assert_eq!(sample.ray_class, RayClass::Hit);
+        assert_eq!(sample.ray_class, RayClass::Hit(None));
         assert_approx_eq_cie_tristimulus!(sample.color, SPHERE_COLOR_2, 1e-6);
     }
 
@@ -800,5 +829,105 @@ mod tests {
             ),
             1e-6
         );
+    }
+
+    struct ConstantAlphaTexture {
+        color: CIETristimulus,
+    }
+
+    impl crate::rendering::texture::TextureMap for ConstantAlphaTexture {
+        fn color_at_uv(
+            &self,
+            _: &crate::rendering::texture::UVCoordinates,
+            _: &crate::rendering::texture::TemperatureData,
+        ) -> Result<CIETristimulus, crate::rendering::error::RaytracerError> {
+            Ok(self.color)
+        }
+    }
+
+    #[test]
+    fn translucent_hit_preserves_escape_info_until_opaque_or_captured() {
+        use crate::rendering::integration::integrator::IntegrationConfiguration;
+        use crate::rendering::texture::TextureData;
+        use crate::scene_objects::objects::Objects;
+        use crate::scene_objects::sphere::Sphere;
+        use std::sync::Arc;
+
+        // 1. Semi-transparent foreground (opacity 0.6 >= default 0.5 threshold)
+        //    in Euclidean space: still reaches the celestial sphere, so `Hit`
+        //    must retain its `EscapeInfo`.
+        let space = EuclideanSpace::new();
+        let pos = Point::new_cartesian(0.0, 10.0, 0.0, 0.0);
+        let vel = FourVector::new(1.0, 0.0, 0.0, 0.0, pos);
+        let camera = Camera::new(pos, vel, PI / 2.0, 11, 11, 0.0, 0.0, 0.0, &space).unwrap();
+        let mut objects = Objects::new(&space);
+        objects.add_object(Box::new(Sphere::new(
+            2.0,
+            Arc::new(ConstantAlphaTexture {
+                // Two sphere surface crossings (entry + exit): per-hit alpha a
+                // gives combined opacity 1 - (1 - a)^2. Choose a = 0.4 -> combined
+                // opacity = 0.64 >= 0.5, transmittance = 0.36 > 1e-5.
+                color: CIETristimulus::new(0.5, 0.25, 0.1, 0.4),
+            }),
+            Point::new_cartesian(0.0, 0.0, 0.0, 0.0),
+            0.0,
+        )));
+        let scene = Scene::new(
+            IntegrationConfiguration::new(1000, 100.0, 0.05, 1e-8),
+            objects,
+            TextureData {
+                celestial_map: Arc::new(ConstantAlphaTexture {
+                    color: CIETristimulus::new(0.0, 0.0, 0.0, 1.0),
+                }),
+            },
+            &space,
+            camera,
+            false,
+            0.0,
+        );
+        let sample = scene.color_of_ray(&scene.camera.get_ray_for(5, 5)).unwrap();
+        assert!(
+            matches!(sample.ray_class, RayClass::Hit(Some(_))),
+            "semi-transparent hit should retain background escape info, got {:?}",
+            sample.ray_class
+        );
+
+        // 2. Same semi-transparent shell around a Schwarzschild horizon: the
+        //    ray is captured behind the shell, so `Hit` must carry `None`.
+        let bh = Schwarzschild::new(1.0, 1e-4);
+        let bh_pos = Point::new_spherical(0.0, 10.0, PI / 2.0, 0.0);
+        let a = 1.0 - 1.0 / bh_pos[1];
+        let bh_vel = FourVector::new(1.0 / a.sqrt(), 0.0, 0.0, 0.0, bh_pos);
+        let bh_camera = Camera::new(bh_pos, bh_vel, PI / 2.0, 11, 11, 0.0, PI, 0.0, &bh).unwrap();
+        let mut bh_objects = Objects::new(&bh);
+        bh_objects.add_object(Box::new(Sphere::new(
+            2.0,
+            Arc::new(ConstantAlphaTexture {
+                color: CIETristimulus::new(0.5, 0.25, 0.1, 0.6),
+            }),
+            Point::new_cartesian(0.0, 0.0, 0.0, 0.0),
+            0.0,
+        )));
+        let bh_scene = Scene::new(
+            IntegrationConfiguration::new(10000, 100.0, 0.01, 1e-9),
+            bh_objects,
+            TextureData {
+                celestial_map: Arc::new(ConstantAlphaTexture {
+                    color: CIETristimulus::new(0.0, 0.0, 0.0, 1.0),
+                }),
+            },
+            &bh,
+            bh_camera,
+            false,
+            0.0,
+        );
+        let bh_sample = bh_scene
+            .color_of_ray(&bh_scene.camera.get_ray_for(5, 5))
+            .unwrap();
+        assert_eq!(
+            bh_sample.stop_reason,
+            Some(crate::rendering::integration::integrator::StopReason::HorizonReached)
+        );
+        assert_eq!(bh_sample.ray_class, RayClass::Hit(None));
     }
 }
