@@ -1454,13 +1454,13 @@ mod tests {
         assert!(color.opacity() > 0.99, "alpha = {}", color.opacity());
     }
 
-    /// GR-29: vertical noise must be coupled into every fBM octave (4D
-    /// periodic cylindrical noise) rather than extruding a 2D (r, phi)
-    /// pattern vertically as concentric cylindrical curtains. Two radial
-    /// slices separated by several vertical noise wavelengths should be
-    /// nearly uncorrelated, and signed z avoids a mirror crease at z = 0.
+    /// Vertical noise must be coupled into every fBM octave (4D periodic
+    /// cylindrical noise) rather than extruding a 2D (r, phi) pattern
+    /// vertically as concentric cylindrical curtains. Two radial slices
+    /// separated by several vertical noise wavelengths should be nearly
+    /// uncorrelated, and signed z avoids a mirror crease at z = 0.
     #[test]
-    fn gr29_density_decorrelates_vertically_without_equatorial_mirror_crease() {
+    fn density_decorrelates_vertically_without_equatorial_mirror_crease() {
         let mut disc = create_disc();
         disc.center_disk_inner_radius = 1.0;
         disc.center_disk_outer_radius = 12.0;
@@ -1516,7 +1516,7 @@ mod tests {
     }
 
     #[test]
-    fn gr29_density_is_continuous_across_azimuthal_branch_cut_and_midplane() {
+    fn density_is_continuous_across_azimuthal_branch_cut_and_midplane() {
         let mut disc = create_disc();
         disc.step_size = 0.001;
         disc.noise_scale = Vector3::new(3.0, 2.0, 6.0);
@@ -1535,7 +1535,7 @@ mod tests {
     }
 
     #[test]
-    fn gr29_vertical_scale_is_band_limited_to_raymarch_nyquist() {
+    fn vertical_scale_is_band_limited_to_raymarch_nyquist() {
         let mut disc = create_disc();
         disc.step_size = 0.01; // nyquist = 50.0
         disc.num_octaves = 8;
