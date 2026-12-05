@@ -204,7 +204,8 @@ impl VolumetricDisc {
             return 0.0;
         }
 
-        let h = p.dot(&self.axis).abs();
+        let z_local = p.dot(&self.axis);
+        let h = z_local.abs();
         let r = p.cross(&self.axis).norm();
 
         // Part of the density profile, not only of the support test above.
@@ -218,7 +219,9 @@ impl VolumetricDisc {
         boundary_falloff *= (-1.0 / (self.center_disk_outer_radius - r).powi(2).max(0.0001)).exp();
         boundary_falloff *= (-1.0 / (r - self.center_disk_inner_radius).powi(2).max(0.0001)).exp();
 
-        // Periodic Cylindrical Noise Mapping (removes the phi-seam)
+        // Periodic Cylindrical 4D Noise Mapping: (r, cos phi, sin phi, z)
+        // removes both the phi-seam and vertical curtain extrusion (and uses
+        // signed z so clouds cross the equatorial plane without a mirror crease).
         let x_local = p.dot(&self.e1);
         let y_local = p.dot(&self.e2);
         let phi = y_local.atan2(x_local);
@@ -229,19 +232,19 @@ impl VolumetricDisc {
 
         // Band-limit the noise to what the ray march can sample: octaves finer
         // than two step sizes turn into sample-position-dependent aliasing that
-        // shifts with the image resolution. The radial axis carries the finest
-        // detail, so it sets the cap.
+        // shifts with the image resolution. Cap against the finest spatial axis
+        // (radial or vertical) so neither aliases against the march step.
         let nyquist = 1.0 / (2.0 * self.step_size);
-        let radial_octaves = resolvable_octaves(self.noise_scale.x, nyquist, self.num_octaves);
+        let max_spatial_scale = self.noise_scale.x.abs().max(self.noise_scale.z.abs());
+        let octaves = resolvable_octaves(max_spatial_scale, nyquist, self.num_octaves);
 
-        // Use a 3D noise sample where phi-components are coordinates
-        let noise_p = Vector3::new(r * self.noise_scale.x, noise_phi_x, noise_phi_y);
-        let mut n = self.fbm(noise_p, 0.5, radial_octaves);
-
-        // Add vertical variation separately, only when it too resolves.
-        if self.noise_scale.z.abs() <= nyquist {
-            n += self.noise(Vector3::new(r * 0.5, h * self.noise_scale.z, phi.cos())) * 0.5;
-        }
+        let noise_p = [
+            r * self.noise_scale.x,
+            noise_phi_x,
+            noise_phi_y,
+            z_local * self.noise_scale.z,
+        ];
+        let n = self.fbm4(noise_p, 0.5, octaves);
 
         let n = (n + self.noise_offset).max(0.0) * self.density_multiplier;
 
@@ -475,22 +478,28 @@ impl VolumetricDisc {
         Ok(RaymarchResult::Continue)
     }
 
-    fn fbm(&self, x: Vector3<f64>, h: f64, octaves: usize) -> f64 {
+    fn fbm4(&self, x: [f64; 4], h: f64, octaves: usize) -> f64 {
         let g = (-h).exp2();
         let mut frequency = FBM_BASE_FREQUENCY;
         let mut amplitude = 1.0;
         let mut t = 0.0;
 
         for _ in 0..octaves {
-            t += amplitude * self.noise(x * frequency);
+            t += amplitude
+                * self.noise4([
+                    x[0] * frequency,
+                    x[1] * frequency,
+                    x[2] * frequency,
+                    x[3] * frequency,
+                ]);
             frequency *= 2.0;
             amplitude *= g;
         }
         t
     }
 
-    fn noise(&self, p: Vector3<f64>) -> f64 {
-        self.perlin.get([p[0], p[1], p[2]])
+    fn noise4(&self, p: [f64; 4]) -> f64 {
+        self.perlin.get(p)
     }
 
     fn intersects_clipped_cylinder(
@@ -1443,5 +1452,101 @@ mod tests {
             .expect("raymarch should succeed");
 
         assert!(color.opacity() > 0.99, "alpha = {}", color.opacity());
+    }
+
+    /// Vertical noise must be coupled into every fBM octave (4D periodic
+    /// cylindrical noise) rather than extruding a 2D (r, phi) pattern
+    /// vertically as concentric cylindrical curtains. Two radial slices
+    /// separated by several vertical noise wavelengths should be nearly
+    /// uncorrelated, and signed z avoids a mirror crease at z = 0.
+    #[test]
+    fn density_decorrelates_vertically_without_equatorial_mirror_crease() {
+        let mut disc = create_disc();
+        disc.center_disk_inner_radius = 1.0;
+        disc.center_disk_outer_radius = 12.0;
+        disc.step_size = 0.0005;
+        disc.num_octaves = 8;
+        disc.thickness = 0.2;
+        disc.noise_scale = Vector3::new(10.0, 1.5, 18.0);
+        disc.noise_offset = 2.0; // keep density strictly positive to measure raw noise correlation
+
+        let z1: f64 = 0.03;
+        let z2: f64 = 0.09; // delta_z = 0.06 -> ~4.3 vertical base cells at scale 18 * 4
+        let falloff1 = disc.compute_vertical_falloff(z1.abs());
+        let falloff2 = disc.compute_vertical_falloff(z2.abs());
+
+        let n_samples = 400;
+        let mut n1 = Vec::with_capacity(n_samples);
+        let mut n2 = Vec::with_capacity(n_samples);
+        let mut asym_diffs = 0usize;
+        for i in 0..n_samples {
+            let r = 2.5 + 7.0 * (i as f64 / n_samples as f64);
+            let radial_env = (disc.center_disk_inner_radius / r).powf(1.5);
+            let d1 = disc.compute_density(&Vector3::new(r, 0.0, z1)) / (falloff1 * radial_env);
+            let d2 = disc.compute_density(&Vector3::new(r, 0.0, z2)) / (falloff2 * radial_env);
+            let d1_neg = disc.compute_density(&Vector3::new(r, 0.0, -z1)) / (falloff1 * radial_env);
+            n1.push(d1);
+            n2.push(d2);
+            if (d1 - d1_neg).abs() > 1e-3 {
+                asym_diffs += 1;
+            }
+        }
+
+        // Pearson correlation between radial noise profiles at z1 and z2
+        // (with analytic vertical/radial envelopes factored out).
+        let nm1 = n1.iter().sum::<f64>() / n_samples as f64;
+        let nm2 = n2.iter().sum::<f64>() / n_samples as f64;
+        let ncov: f64 = n1
+            .iter()
+            .zip(n2.iter())
+            .map(|(a, b)| (a - nm1) * (b - nm2))
+            .sum();
+        let nvar1: f64 = n1.iter().map(|a| (a - nm1).powi(2)).sum();
+        let nvar2: f64 = n2.iter().map(|b| (b - nm2).powi(2)).sum();
+        let noise_corr = ncov / (nvar1 * nvar2).sqrt();
+
+        assert!(
+            noise_corr.abs() < 0.25,
+            "vertical slices stayed strongly correlated (noise_corr={noise_corr:.3}): curtain extrusion still present"
+        );
+        assert!(
+            asym_diffs > n_samples / 2,
+            "expected signed z to break z -> -z mirror symmetry (asym_diffs={asym_diffs}/{n_samples})"
+        );
+    }
+
+    #[test]
+    fn density_is_continuous_across_azimuthal_branch_cut_and_midplane() {
+        let mut disc = create_disc();
+        disc.step_size = 0.001;
+        disc.noise_scale = Vector3::new(3.0, 2.0, 6.0);
+        disc.noise_offset = 1.0;
+
+        // Across phi = +/- pi (negative x-axis) at nonzero height
+        let eps = 1e-6;
+        let a = disc.compute_density(&Vector3::new(-2.0, eps, 0.05));
+        let b = disc.compute_density(&Vector3::new(-2.0, -eps, 0.05));
+        assert_abs_diff_eq!(a, b, epsilon = 1e-4);
+
+        // Across z = 0 equatorial plane
+        let above = disc.compute_density(&Vector3::new(2.0, 0.3, eps));
+        let below = disc.compute_density(&Vector3::new(2.0, 0.3, -eps));
+        assert_abs_diff_eq!(above, below, epsilon = 1e-4);
+    }
+
+    #[test]
+    fn vertical_scale_is_band_limited_to_raymarch_nyquist() {
+        let mut disc = create_disc();
+        disc.step_size = 0.01; // nyquist = 50.0
+        disc.num_octaves = 8;
+        disc.noise_scale = Vector3::new(1.5, 1.0, 20.0); // 4 * 20 = 80 > nyquist -> 0 octaves
+        disc.noise_offset = 1.0;
+
+        // With 0 resolvable octaves, fbm4 returns 0.0 so density depends only on
+        // the smooth analytic envelope (identical at +z and -z).
+        let pos = disc.compute_density(&Vector3::new(2.0, 0.4, 0.05));
+        let neg = disc.compute_density(&Vector3::new(2.0, 0.4, -0.05));
+        assert!(pos > 0.0);
+        assert_abs_diff_eq!(pos, neg, epsilon = 1e-12);
     }
 }
