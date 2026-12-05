@@ -1,0 +1,48 @@
+# Photon-Ring Macro Cusp (a/M = 0.999, 8000 K thin Novikov-Thorne blackbody disc)
+#
+# Render command (1920x1080):
+#   gr_raytracer --width=1920 --height=1080 --fov=22 --camera-position=-14,0,1.4 \
+#     --theta=-3.05 --phi=0.0 --psi=0.0 --max-steps=200000 --verify-accuracy=1000 \
+#     --config-file images/kerr-photon-ring-macro-2026-12-05.toml \
+#     render --filename kerr-photon-ring-macro-2026-12-05.hdr
+#
+# Grade:
+#   uv run scripts/grade.py kerr-photon-ring-macro-1920x1080-2026-12-05.hdr kerr-photon-ring-macro-1920x1080-2026-12-05.png \
+#     --exposure 1.25 --bloom 0.14
+
+celestial_temperature = 0.0
+
+[adaptive_sampling]
+enabled = true
+samples_per_axis = 2
+minimum_luminance = 0.0
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+[geometry_type.KerrBL]
+radius = 1.0
+a = 0.4995
+horizon_epsilon = 1e-4
+
+[star_catalog]
+path = "data/gaia_mag12.parquet"
+flux_scale = 250.0
+max_subdivision_depth = 6
+curved_star_membership = false
+magnification_cap = 60.0
+
+[star_catalog.rotation]
+from = [-0.3782, 0.0, -0.9257]
+to = [0.995, 0.0, -0.0995]
+
+[[objects]]
+
+[objects.Disc]
+inner_radius = 0.62
+outer_radius = 14.0
+temperature = 8000.0
+flux_scale = 1.5e-7
+
+[objects.Disc.texture.BlackBody]
+beaming_exponent = 0.0

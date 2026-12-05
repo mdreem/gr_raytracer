@@ -1,0 +1,58 @@
+# Close-In Ergosphere ZAMO Horizon Skim (a/M = 0.998, 11000 K volumetric plasma)
+#
+# Render command (1920x1080):
+#   gr_raytracer --width=1920 --height=1080 --fov=78 --camera-position=-2.2,0,0.52 \
+#     --theta=-2.78 --phi=0.0 --psi=0.14 --max-steps=200000 --verify-accuracy=1000 \
+#     --config-file images/kerr-ergosphere-zamo-2026-12-05.toml \
+#     render --filename kerr-ergosphere-zamo-2026-12-05.hdr
+#
+# Grade:
+#   uv run scripts/grade.py kerr-ergosphere-zamo-2026-12-05.hdr kerr_ergosphere_zamo-2026-12-05.png \
+#     --exposure 0.65 --bloom 0.16
+
+celestial_temperature = 0.0
+camera_velocity = "Zamo"
+
+[adaptive_sampling]
+enabled = true
+samples_per_axis = 2
+minimum_luminance = 0.0
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+[geometry_type.KerrBL]
+radius = 1.0
+a = 0.499
+horizon_epsilon = 1e-4
+
+[star_catalog]
+path = "data/gaia_mag12.parquet"
+flux_scale = 250.0
+max_subdivision_depth = 6
+curved_star_membership = false
+magnification_cap = 60.0
+
+[star_catalog.rotation]
+from = [-0.3782, 0.0, -0.9257]
+to = [0.973, 0.0, -0.230]
+
+[[objects]]
+
+[objects.VolumetricDisc]
+inner_radius = 0.795
+outer_radius = 16.0
+temperature = 11000.0
+num_octaves = 8
+max_steps = 50000
+step_size = 0.0005
+thickness = 0.045
+density_multiplier = 260.0
+absorption = 0.45
+scattering = 0.25
+noise_scale = [3.5, 1.2, 12.0]
+noise_offset = 0.02
+flux_scale = 2.5e-7
+
+[objects.VolumetricDisc.texture.BlackBody]
+beaming_exponent = 0.0

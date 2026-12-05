@@ -1,0 +1,68 @@
+# Miller's Planet Wide (a/M = 0.998, 10500 K Novikov-Thorne Planck disc, subtle stars)
+#
+# Render command (1920x1080):
+#   gr_raytracer --width=1920 --height=1080 --fov=21 --camera-position=-24.0,0.0,1.44 \
+#     --theta=-2.86159 --phi=0.0 --psi=-0.38 --max-steps=200000 --verify-accuracy=1000 \
+#     --config-file images/interstellar-millers-wide-2026-12-05.toml \
+#     render --filename interstellar-millers-wide-2026-12-05.hdr
+#
+# Grade:
+#   uv run scripts/grade.py interstellar-millers-wide-2026-12-05.hdr \
+#     interstellar_millers_wide-2026-12-05.png --white 4.176 --exposure 1.25 --bloom 0.14
+
+celestial_temperature = 0.0
+
+[adaptive_sampling]
+enabled = true
+samples_per_axis = 2
+minimum_luminance = 0.0
+
+[celestial_texture.BlackBody]
+beaming_exponent = 0.0
+
+[geometry_type.KerrBL]
+radius = 1.0
+a = 0.499
+horizon_epsilon = 1e-4
+
+[star_catalog]
+path = "data/gaia_mag12.parquet"
+flux_scale = 40.0
+max_subdivision_depth = 6
+curved_star_membership = false
+magnification_cap = 60.0
+
+[star_catalog.rotation]
+from = [-0.3782, 0.0, -0.9257]
+to = [0.992, 0.0, -0.128]
+
+[[objects]]
+
+[objects.VolumetricDisc]
+inner_radius = 0.795
+outer_radius = 16.0
+temperature = 10500.0
+num_octaves = 8
+max_steps = 50000
+step_size = 0.0005
+thickness = 0.055
+density_multiplier = 260.0
+absorption = 0.45
+scattering = 0.25
+noise_scale = [3.5, 1.2, 12.0]
+noise_offset = 0.02
+flux_scale = 2.2e-6
+
+[objects.VolumetricDisc.texture.BlackBody]
+beaming_exponent = 0.0
+
+[[objects]]
+
+[objects.Sphere]
+radius = 0.056
+position = [-19.262, 2.692, 2.186]
+temperature = 0.0
+
+[objects.Sphere.texture.Bitmap]
+beaming_exponent = 0.0
+path = "resources/interstellar/millers_planet_crescent.png"
