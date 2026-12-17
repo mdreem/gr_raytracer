@@ -27,6 +27,18 @@ const CAPTURE_HEIGHT_FACTOR: f64 = 3.0;
 const TRANSPARENCY_EARLY_EXIT: f64 = 1e-5;
 /// Frequency of the fbm's first octave; each further octave doubles it.
 const FBM_BASE_FREQUENCY: f64 = 4.0;
+/// Logarithmic spiral phase shear (`phi + SPIRAL_SHEAR * ln(r)`). Decouples
+/// constant-azimuth rays from fixed points on the Perlin `(cos phi, sin phi)`
+/// circle so polar views do not exhibit radial Perlin lattice spokes, while
+/// preserving exact 2*pi periodicity at every radius.
+const SPIRAL_SHEAR: f64 = 2.0;
+/// Per-octave irrational rotation angle (golden angle, radians) applied to the
+/// `(cos phi, sin phi)` plane in `fbm4` so no azimuth aligns with Perlin
+/// integer lattice hyperplanes across octaves.
+const GOLDEN_ANGLE_RAD: f64 = 2.399_963_229_728_653;
+/// Non-integer 4D translation applied per octave in `fbm4` so coordinate planes
+/// such as `z = 0` and `phi = 0, pi/2` do not repeatedly land on Perlin zeros.
+const OCTAVE_OFFSETS: [f64; 4] = [13.7, 29.3, 47.1, 71.9];
 
 /// Fbm octaves that stay below `nyquist` when one world unit maps to
 /// `noise_scale` noise units. Octave `i` sits at
@@ -219,16 +231,19 @@ impl VolumetricDisc {
         boundary_falloff *= (-1.0 / (self.center_disk_outer_radius - r).powi(2).max(0.0001)).exp();
         boundary_falloff *= (-1.0 / (r - self.center_disk_inner_radius).powi(2).max(0.0001)).exp();
 
-        // Periodic Cylindrical 4D Noise Mapping: (r, cos phi, sin phi, z)
-        // removes both the phi-seam and vertical curtain extrusion (and uses
-        // signed z so clouds cross the equatorial plane without a mirror crease).
+        // Periodic Cylindrical 4D Noise Mapping: (r, cos phi_sheared, sin phi_sheared, z)
+        // removes the phi-seam, vertical curtain extrusion, and radial Perlin
+        // lattice spokes (the logarithmic spiral shear sweeps the azimuthal
+        // circle smoothly across lattice cells as r varies, and signed z lets
+        // clouds cross the equatorial plane without a mirror crease).
         let x_local = p.dot(&self.e1);
         let y_local = p.dot(&self.e2);
         let phi = y_local.atan2(x_local);
+        let phi_sheared = phi + SPIRAL_SHEAR * r.max(1e-6).ln();
 
-        // Map phi to a circle in noise space to ensure continuity
-        let noise_phi_x = phi.cos() * self.noise_scale.y;
-        let noise_phi_y = phi.sin() * self.noise_scale.y;
+        // Map sheared phi to a circle in noise space to ensure 2*pi continuity
+        let noise_phi_x = phi_sheared.cos() * self.noise_scale.y;
+        let noise_phi_y = phi_sheared.sin() * self.noise_scale.y;
 
         // Band-limit the noise to what the ray march can sample: octaves finer
         // than two step sizes turn into sample-position-dependent aliasing that
@@ -484,13 +499,18 @@ impl VolumetricDisc {
         let mut amplitude = 1.0;
         let mut t = 0.0;
 
-        for _ in 0..octaves {
+        for octave in 0..octaves {
+            let angle = (octave as f64) * GOLDEN_ANGLE_RAD;
+            let (sin_a, cos_a) = angle.sin_cos();
+            let rot_phi_x = x[1] * cos_a - x[2] * sin_a;
+            let rot_phi_y = x[1] * sin_a + x[2] * cos_a;
+            let k = (octave + 1) as f64;
             t += amplitude
                 * self.noise4([
-                    x[0] * frequency,
-                    x[1] * frequency,
-                    x[2] * frequency,
-                    x[3] * frequency,
+                    x[0] * frequency + k * OCTAVE_OFFSETS[0],
+                    rot_phi_x * frequency + k * OCTAVE_OFFSETS[1],
+                    rot_phi_y * frequency + k * OCTAVE_OFFSETS[2],
+                    x[3] * frequency + k * OCTAVE_OFFSETS[3],
                 ]);
             frequency *= 2.0;
             amplitude *= g;
@@ -1548,5 +1568,49 @@ mod tests {
         let neg = disc.compute_density(&Vector3::new(2.0, 0.4, -0.05));
         assert!(pos > 0.0);
         assert_abs_diff_eq!(pos, neg, epsilon = 1e-12);
+    }
+
+    /// Polar (face-on) views must not show radial Perlin lattice spokes at
+    /// axis-aligned azimuths (0, pi/2, pi, 3pi/2) or fixed lattice crossings:
+    /// radially averaging the positive noise across the disc should stay
+    /// isotropic across azimuths.
+    #[test]
+    fn azimuthal_radial_mean_has_no_perlin_lattice_spokes() {
+        let mut disc = create_disc();
+        disc.center_disk_inner_radius = 0.795;
+        disc.center_disk_outer_radius = 15.0;
+        disc.step_size = 0.0008;
+        disc.num_octaves = 8;
+        disc.thickness = 0.055;
+        disc.noise_scale = Vector3::new(3.5, 1.2, 12.0);
+        disc.noise_offset = 0.02;
+
+        let n_phi = 72;
+        let n_r = 120;
+        let mut radial_means = Vec::with_capacity(n_phi);
+        for ip in 0..n_phi {
+            let phi = 2.0 * std::f64::consts::PI * (ip as f64) / (n_phi as f64);
+            let mut sum = 0.0;
+            for ir in 0..n_r {
+                let r = 2.0 + 10.0 * (ir as f64) / (n_r as f64);
+                let radial_env = (disc.center_disk_inner_radius / r).powf(1.5);
+                let d = disc.compute_density(&Vector3::new(r * phi.cos(), r * phi.sin(), 0.0))
+                    / radial_env;
+                sum += d;
+            }
+            radial_means.push(sum / n_r as f64);
+        }
+
+        let mean = radial_means.iter().sum::<f64>() / n_phi as f64;
+        let var = radial_means
+            .iter()
+            .map(|m| (m - mean).powi(2))
+            .sum::<f64>()
+            / n_phi as f64;
+        let cv = var.sqrt() / mean;
+        assert!(
+            cv < 0.12,
+            "azimuthal radial-mean density varies too strongly across spokes (cv={cv:.3}, mean={mean:.4})"
+        );
     }
 }
