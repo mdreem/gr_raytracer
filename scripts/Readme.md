@@ -179,23 +179,13 @@ uv run scripts/plotting/direction_plotter.py
 
 ### `textures/create_uv_map.py`
 
-- Generates the legacy checkerboard texture atlases in `resources/`:
-  - `celestial.png`
-  - `sphere.png`
-  - `disk.png`
+- Generates diagnostic coordinate-grid texture atlases in `resources/`:
+  - `celestial.png` (4096×2048, 2:1 equirectangular sky graticule)
+  - `disk.png` (2048×2048, polar radial-azimuthal disc grid)
+  - `sphere.png` (2048×1024, 2:1 equirectangular sphere grid)
 
 ```sh
 uv run scripts/textures/create_uv_map.py
-```
-
-### `textures/generate_checker_textures.py`
-
-- Generates the dark-observatory modern diagnostic checker textures in `resources/`:
-  - `celestial_modern.png` (4096×2048, 2:1 equirectangular graticule)
-  - `disk_modern.png` (2048×2048, polar radial-azimuthal disc grid)
-
-```sh
-uv run scripts/textures/generate_checker_textures.py
 ```
 
 ### `gaia/download.py`
