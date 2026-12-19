@@ -253,6 +253,7 @@ impl<G: Geometry> Integrator<'_, G> {
         );
         let x = Point::new(y[0], y[1], y[2], y[3], initial_chart);
         let p = geodesic_solver.momentum_from_state(&y);
+        let started_inside_horizon = self.geometry.inside_horizon(&x);
         result.push(Step {
             x,
             p,
@@ -357,7 +358,15 @@ impl<G: Geometry> Integrator<'_, G> {
                 }
 
                 // TODO: Careful here once chart transitions are implemented/
-                match self.should_stop(&last_y, &y, i, new_chart) {
+                let cur_momentum = &result.last().expect("just pushed").p;
+                match self.should_stop(
+                    &last_y,
+                    &y,
+                    cur_momentum,
+                    started_inside_horizon,
+                    i,
+                    new_chart,
+                ) {
                     None => {}
                     Some(r) => {
                         self.report_drifts(
@@ -420,6 +429,8 @@ impl<G: Geometry> Integrator<'_, G> {
         &self,
         _last_y: &EquationOfMotionState,
         cur_y: &EquationOfMotionState,
+        cur_momentum: &FourVector<G::Chart>,
+        started_inside_horizon: bool,
         step_index: usize,
         chart: G::Chart,
     ) -> Option<StopReason> {
@@ -434,10 +445,11 @@ impl<G: Geometry> Integrator<'_, G> {
             return Some(CoordinateIsNan);
         }
 
-        if self
-            .geometry
-            .inside_horizon(&Point::new(cur_y[0], cur_y[1], cur_y[2], cur_y[3], chart))
-        {
+        if self.geometry.ray_reached_horizon(
+            &Point::new(cur_y[0], cur_y[1], cur_y[2], cur_y[3], chart),
+            cur_momentum,
+            started_inside_horizon,
+        ) {
             return Some(HorizonReached);
         }
 
@@ -643,13 +655,17 @@ mod tests {
             f64::INFINITY, // momentum component diverged
         ]);
 
+        let chart = Point::new_spherical(0.0, 0.0, 0.0, 0.0).chart;
+        let cur_p = FourVector::new(
+            1.0,
+            1.0,
+            0.0,
+            f64::INFINITY,
+            Point::new(0.0, 200.0, 1.0, 0.0, chart),
+        );
+
         assert_eq!(
-            integrator.should_stop(
-                &last_y,
-                &cur_y,
-                1,
-                Point::new_spherical(0.0, 0.0, 0.0, 0.0).chart
-            ),
+            integrator.should_stop(&last_y, &cur_y, &cur_p, false, 1, chart),
             Some(StopReason::CelestialSphereReached)
         );
     }
@@ -675,13 +691,17 @@ mod tests {
             f64::NAN,
         ]);
 
+        let chart = Point::new_spherical(0.0, 0.0, 0.0, 0.0).chart;
+        let cur_p = FourVector::new(
+            1.0,
+            1.0,
+            0.0,
+            f64::NAN,
+            Point::new(0.0, 10.0, 1.0, 0.0, chart),
+        );
+
         assert_eq!(
-            integrator.should_stop(
-                &last_y,
-                &cur_y,
-                1,
-                Point::new_spherical(0.0, 0.0, 0.0, 0.0).chart
-            ),
+            integrator.should_stop(&last_y, &cur_y, &cur_p, false, 1, chart),
             Some(StopReason::CoordinateIsNan)
         );
     }

@@ -136,6 +136,23 @@ pub trait Geometry: HasChart + InnerProduct + SupportQuantities + Signature + Sy
         velocity: &FourVector<Self::Chart>,
     ) -> Matrix4<f64>;
     fn inside_horizon(&self, position: &Point<Self::Chart>) -> bool;
+    /// Whether the current ray step has reached a horizon stop.
+    ///
+    /// By default this delegates to [`Self::inside_horizon`]. Geometries in
+    /// horizon-regular coordinates (such as ingoing Kerr–Schild [`Kerr`])
+    /// override this so a past-directed ray launched from an interior camera
+    /// (`r_cam <= r_+`) can cross outward through the future event horizon into
+    /// the exterior universe while still stopping rays that fall back into the
+    /// horizon, pile up against the past (anti-)horizon, or approach the inner
+    /// horizon / singularity.
+    fn ray_reached_horizon(
+        &self,
+        position: &Point<Self::Chart>,
+        _momentum: &FourVector<Self::Chart>,
+        _started_inside_horizon: bool,
+    ) -> bool {
+        self.inside_horizon(position)
+    }
     fn closed_orbit(
         &self,
         position: &Point<Self::Chart>,

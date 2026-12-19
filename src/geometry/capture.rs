@@ -265,13 +265,56 @@ fn kerr_invariants(r_s: f64, a: f64, momentum: &FourVector<KerrChart>) -> Option
 }
 
 /// `photon_captured` for a photon momentum in either Kerr chart.
+///
+/// Supports both exterior rays (`r > r_+`) and past-directed rays launched
+/// from inside or on the outer horizon (`r_- < r <= r_+`) in ingoing
+/// Kerr–Schild coordinates.
 pub fn kerr_capture(r_s: f64, a: f64, momentum: &FourVector<KerrChart>) -> Option<bool> {
-    outer_horizon(r_s, a)?;
+    let r_plus = outer_horizon(r_s, a)?;
+    // Special-case interior Kerr–Schild rays first so rays with E = 0
+    // (which fail `MIN_ENERGY` in `kerr_invariants`) are still classified as
+    // captured against the past horizon rather than returning None.
+    if let KerrChart::KerrSchild(_) = momentum.at.chart {
+        let (x, y, z) = (momentum.at[1], momentum.at[2], momentum.at[3]);
+        let r = KerrSchildData { a, r_s }.bl_radius(&momentum.at.vector);
+        if r <= r_plus {
+            let m = 0.5 * r_s;
+            let r_minus = (m - (m * m - a * a).max(0.0).sqrt()).max(0.0);
+            if r <= r_minus {
+                return Some(true);
+            }
+            let dr = r * r * (x * momentum[1] + y * momentum[2] + z * momentum[3])
+                + a * a * z * momentum[3];
+            if dr <= 0.0 {
+                return Some(true);
+            }
+            let p = metric_ks(r_s, a, x, y, z) * momentum.vector;
+            let p_t = p[0];
+            let l_z = -y * p[1] + x * p[2];
+            let omega_h = a / (r_plus * r_plus + a * a);
+            // Must have χ·p_past > 0 to cross the future horizon outward AND
+            // strictly positive future energy (p_t > 0) to escape past the
+            // ergosphere. Use MIN_ENERGY to catch exact/rounded E = 0 rays on
+            // the horizon itself before delegating to `kerr_invariants`.
+            let eps_e = MIN_ENERGY * momentum.vector.amax();
+            if p_t + omega_h * l_z <= eps_e || p_t <= eps_e {
+                return Some(true);
+            }
+            let KerrInvariants { lambda, eta, .. } = kerr_invariants(r_s, a, momentum)?;
+            let roots = radial_roots(r_s, a, lambda, eta);
+            return match roots.iter().find(|&&(root, _)| root > r_plus) {
+                None => Some(false),
+                Some(&(_, true)) => None,
+                Some(&(_, false)) => Some(true),
+            };
+        }
+    }
     let KerrInvariants {
         lambda,
         eta,
         r,
         outgoing,
+        ..
     } = kerr_invariants(r_s, a, momentum)?;
     photon_captured(r_s, a, lambda, eta, r, outgoing)
 }

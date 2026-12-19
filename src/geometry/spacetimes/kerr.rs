@@ -446,6 +446,71 @@ impl Geometry for Kerr {
         r <= rp + self.horizon_epsilon
     }
 
+    fn ray_reached_horizon(
+        &self,
+        position: &Point<KerrChart>,
+        momentum: &FourVector<KerrChart>,
+        started_inside_horizon: bool,
+    ) -> bool {
+        if !started_inside_horizon || self.radius <= 0.0 || self.a.abs() > 0.5 * self.radius {
+            return self.inside_horizon(position);
+        }
+
+        // Named margins for stopping interior rays cleanly before coordinate
+        // blowup at the past (anti-)horizon r -> r_+^- or inner horizon / r = 0.
+        const PAST_HORIZON_MARGIN_FACTOR: f64 = 10.0;
+        const SINGULARITY_STOP_FRACTION: f64 = 1e-3;
+        const HORIZON_GENERATOR_EPS: f64 = 1e-12;
+
+        let (x, y, z) = (position[1], position[2], position[3]);
+        let r = compute_r_sqr(self.a, x, y, z).sqrt();
+        let m = 0.5 * self.radius;
+        let disc_sqrt = (m * m - self.a * self.a).max(0.0).sqrt();
+        let r_plus = m + disc_sqrt;
+        let r_minus = (m - disc_sqrt).max(0.0);
+
+        let inner_stop = r_minus
+            + self
+                .horizon_epsilon
+                .max(SINGULARITY_STOP_FRACTION * self.radius);
+        if r <= inner_stop {
+            return true;
+        }
+        if r > r_plus + self.horizon_epsilon {
+            return false;
+        }
+        if !momentum.vector.iter().all(|v| v.is_finite()) {
+            return true;
+        }
+
+        // Sign of dr/dλ along the traced ray; a ray that crossed r_+ outward,
+        // turned around outside, and falls back inward hits the past horizon.
+        let dr_sign = r * r * (x * momentum[1] + y * momentum[2] + z * momentum[3])
+            + self.a * self.a * z * momentum[3];
+        if dr_sign <= 0.0 {
+            return true;
+        }
+
+        // Horizon Killing generator χ = ∂_t + Ω_H ∂_φ. A past-directed ray
+        // inside r_+ can cross the future event horizon outward into r > r_+
+        // only when χ·p_past = p_t + Ω_H p_φ > 0. Rays with χ·p_past <= 0
+        // asymptotically pile up against the past (anti-)horizon r -> r_+^-
+        // with diverging covariant p_r and belong to the black-hole shadow.
+        let p_cov = metric(self.radius, self.a, x, y, z) * momentum.vector;
+        let p_phi = -y * p_cov[1] + x * p_cov[2];
+        let omega_h = self.a / (r_plus * r_plus + self.a * self.a);
+        let chi_dot_p = p_cov[0] + omega_h * p_phi;
+        let chi_eps = HORIZON_GENERATOR_EPS * momentum.vector.amax();
+        if chi_dot_p <= chi_eps {
+            let past_horizon_margin = (self.horizon_epsilon * PAST_HORIZON_MARGIN_FACTOR)
+                .max(SINGULARITY_STOP_FRACTION * self.radius);
+            if r >= r_plus - past_horizon_margin {
+                return true;
+            }
+        }
+        false
+    }
+
     fn closed_orbit(
         &self,
         position: &Point<KerrChart>,
@@ -883,5 +948,155 @@ mod tests {
         assert_abs_diff_eq!(velocity[1], -0.5773502691896257, epsilon = 1e-8);
         assert_abs_diff_eq!(velocity[2], 0.0, epsilon = 1e-8);
         assert_abs_diff_eq!(velocity[3], 0.0, epsilon = 1e-8);
+    }
+
+    /// Radial free-fall 4-velocity (E = 1, dropped from rest at infinity) in
+    /// ingoing Kerr–Schild coordinates at `(r0, 0, 0)` for Schwarzschild (a = 0).
+    fn ks_radial_freefall_velocity(
+        geometry: &Kerr,
+        position: Point<KerrChart>,
+        r0: f64,
+    ) -> FourVector<KerrChart> {
+        let u = (geometry.radius / r0).sqrt();
+        let u_t = (1.0 + u + u * u) / (1.0 + u);
+        let u_x = -u;
+        FourVector::new(u_t, u_x, 0.0, 0.0, position)
+    }
+
+    #[test]
+    fn test_interior_schwarzschild_freefall_horizon_crossing() {
+        use crate::rendering::camera::lorentz_transform_tetrad;
+        use crate::rendering::integration::integrator::{
+            IntegrationConfiguration, Integrator, StopReason,
+        };
+        use crate::rendering::ray::Ray;
+
+        let geometry = Kerr::new(1.0, NO_ANGULAR_MOMENTUM, 1e-4);
+        let config = IntegrationConfiguration::new(20_000, 50.0, 0.01, 1e-9);
+        let integrator = Integrator::new(&geometry, config);
+
+        // At r = r_s = 1.0, a radially free-falling observer (E = 1) sees an
+        // exact sky half-angle of 180° - arccos(23/31) = 137.897° from outward
+        // (+x) and a 42.103° shadow cap inward (-x).
+        // At r = 0.5 r_s, escaping rays (0°, 90°, 120°) still cross r_s outward
+        // to infinity, while both exterior-turnaround rays (130°) and E_fut < 0
+        // past-horizon rays (150°, 180°) terminate cleanly at HorizonReached.
+        let cases: &[(f64, &[(f64, bool)])] = &[
+            (
+                1.0,
+                &[
+                    (0.0, false),
+                    (90.0, false),
+                    (136.0, false),
+                    (140.0, true),
+                    (155.0, true),
+                    (180.0, true),
+                ],
+            ),
+            (
+                0.5,
+                &[
+                    (0.0, false),
+                    (90.0, false),
+                    (120.0, false),
+                    (130.0, true),
+                    (150.0, true),
+                    (180.0, true),
+                ],
+            ),
+        ];
+
+        for &(r0, angles) in cases {
+            let position = ks(&geometry, 0.0, r0, 0.0, 0.0);
+            let velocity = ks_radial_freefall_velocity(&geometry, position, r0);
+            assert_abs_diff_eq!(
+                geometry.inner_product(&position, &velocity, &velocity),
+                -1.0,
+                epsilon = 1e-10
+            );
+            let tetrad = lorentz_transform_tetrad(
+                &geometry,
+                &geometry.get_tetrad_at(&position),
+                &position,
+                &velocity,
+            );
+            // At (r0, 0, 0), tetrad.x points radially outward (+x) and tetrad.y is tangential (+y).
+            for &(deg_from_out, expect_captured) in angles {
+                let psi = deg_from_out.to_radians();
+                let dir = psi.cos() * tetrad.x + psi.sin() * tetrad.y;
+                let momentum = dir + (-tetrad.t);
+                assert_abs_diff_eq!(
+                    geometry.inner_product(&position, &momentum, &momentum),
+                    0.0,
+                    epsilon = 1e-10
+                );
+
+                // Verify exact analytic capture agrees with the integrator.
+                assert_eq!(
+                    geometry.analytic_capture(&position, &momentum),
+                    Some(expect_captured),
+                    "analytic_capture mismatch at r0={r0}, psi_out={deg_from_out}°"
+                );
+
+                let ray = Ray::new(0, 0, position, momentum);
+                let (_path, stop) = integrator
+                    .integrate(&ray)
+                    .expect("interior ray integration must succeed");
+                let expected_stop = if expect_captured {
+                    Some(StopReason::HorizonReached)
+                } else {
+                    Some(StopReason::CelestialSphereReached)
+                };
+                assert_eq!(
+                    stop, expected_stop,
+                    "integrator stop mismatch at r0={r0}, psi_out={deg_from_out}°"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_interior_spinning_kerr_horizon_crossing() {
+        use crate::rendering::integration::integrator::{
+            IntegrationConfiguration, Integrator, StopReason,
+        };
+        use crate::rendering::ray::Ray;
+
+        // Spinning Kerr (r_s = 1.0, M = 0.5, a = 0.3): r_+ = 0.9, r_- = 0.1.
+        // Place camera at r = 0.6 in the equatorial plane using the regular KS normal observer.
+        let a = 0.3;
+        let geometry = Kerr::new(1.0, a, 1e-4);
+        let r0 = 0.6;
+        let x0 = (r0 * r0 + a * a).sqrt();
+        let position = ks(&geometry, 0.0, x0, 0.0, 0.0);
+        let tetrad = geometry.get_tetrad_at(&position);
+
+        let config = IntegrationConfiguration::new(20_000, 50.0, 0.01, 1e-9);
+        let integrator = Integrator::new(&geometry, config);
+
+        // Outward along +x escapes to infinity; inward along -x hits the past horizon.
+        for (dir, expect_captured, label) in
+            [(tetrad.x, false, "outward"), (-tetrad.x, true, "inward")]
+        {
+            let momentum = dir + (-tetrad.t);
+            assert_eq!(
+                geometry.analytic_capture(&position, &momentum),
+                Some(expect_captured),
+                "analytic_capture mismatch for spinning Kerr interior ({label})"
+            );
+            let ray = Ray::new(0, 0, position, momentum);
+            let (_path, stop) = integrator
+                .integrate(&ray)
+                .expect("spinning Kerr interior integration must succeed");
+            let expected_stop = if expect_captured {
+                Some(StopReason::HorizonReached)
+            } else {
+                Some(StopReason::CelestialSphereReached)
+            };
+            assert_eq!(
+                stop, expected_stop,
+                "integrator stop mismatch for spinning Kerr interior ({label})"
+            );
+        }
     }
 }
