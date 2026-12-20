@@ -117,10 +117,10 @@ See [`docs/non-euclidean-spaces.md`](./docs/non-euclidean-spaces.md) for full de
 
 ### Animations
 
-#### Kerr spin sweep (`a = 0` to `0.5`)
+#### Kerr spin sweep (`a/M = −0.998` to `+0.998`)
 
 <p align="center">
-  <img src="./images/kerr_animation_grid.gif" alt="Animation of Kerr black hole as spin parameter increases from 0 to 0.5" title="Kerr black hole animation with increasing spin">
+  <img src="./images/kerr_animation_grid.gif" alt="Animation of a Kerr black hole sweeping spin a/M from -0.998 (retrograde) through 0 to +0.998 (prograde) against a reference grid and dashed a = 0 shadow circle" title="Kerr black hole spin sweep from a/M = -0.998 to +0.998">
 </p>
 
 #### Schwarzschild geodesics, flyover, and lensing videos
