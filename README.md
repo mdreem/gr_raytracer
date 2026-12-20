@@ -133,9 +133,9 @@ https://github.com/user-attachments/assets/c1ce889b-6186-4ce5-b613-fecae3af03ef
 
 https://github.com/user-attachments/assets/914d3134-53db-4084-8a5f-1728d8460594
 
-- **Lensing with background sphere** (background: [M25](https://commons.wikimedia.org/wiki/File:Messier_object_025.jpg)):
+- **Lensing with background sphere** (Gaia DR3 Milky Way, `5000 K` blackbody sphere — [watch MP4](https://renders.dreevich.dev/schwarzschild/schwarzschild-lensing-sphere-transit-2026-12-20.mp4) · [gallery](https://dreevich.dev/gr_raytracer-gallery/schwarzschild/#einstein-ring-of-a-source-behind-the-hole)):
 
-https://github.com/user-attachments/assets/6907c6a2-970a-4d19-be60-5e0f6f340709
+https://renders.dreevich.dev/schwarzschild/schwarzschild-lensing-sphere-transit-2026-12-20.mp4
 
 ## Scripts
 
