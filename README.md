@@ -40,7 +40,7 @@ Inspired by [Seeing relativity — I. Ray tracing in a Schwarzschild metric](htt
 ### Requirements
 
 - Rust toolchain (`cargo`)
-- `uv` for Python helper scripts (`brew install uv` on macOS)
+- `uv` for Python helper scripts
 
 ### Build
 
