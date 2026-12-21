@@ -641,7 +641,7 @@ mod local_sky_tests {
     use approx::assert_abs_diff_eq;
 
     fn check<G: Geometry>(g: &G, p: Point<G::Chart>, u: FourVector<G::Chart>) -> f64 {
-        let camera = Camera::new(p, u, 1.1, 32, 48, 0.2, 0.3, -0.1, g).unwrap();
+        let camera = Camera::new(p, u, 2.2, 32, 48, 0.2, 0.3, -0.1, g).unwrap();
         let bounds = TubeScreenBounds {
             top: 7.25,
             bottom: 7.75,
@@ -741,7 +741,7 @@ mod polygon_regressions {
         let camera = Camera::new(
             p,
             FourVector::new(1.0, 0.0, 0.0, 0.0, p),
-            1.0,
+            2.0,
             10,
             10,
             0.0,

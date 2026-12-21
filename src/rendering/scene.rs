@@ -410,7 +410,7 @@ pub mod test_scene {
         let camera = Camera::new(
             camera_position,
             camera_velocity,
-            PI / 4.0,
+            PI / 2.0,
             500,
             500,
             0.0,
@@ -580,7 +580,7 @@ mod tests {
                 0.0,
                 Point::new_cartesian(0.0, 10.0, 0.0, 0.0),
             ),
-            PI / 2.0,
+            PI,
             11,
             11,
             0.0,
@@ -608,7 +608,7 @@ mod tests {
         let camera = Camera::new(
             position,
             FourVector::new(1.0, 0.0, 0.0, 0.0, position),
-            PI / 2.0,
+            PI,
             11,
             11,
             0.0,
@@ -648,18 +648,7 @@ mod tests {
 
         let geometry = Schwarzschild::new(radius, 1e-4);
 
-        let camera = Camera::new(
-            position,
-            velocity,
-            PI / 2.0,
-            11,
-            11,
-            0.0,
-            0.0,
-            0.0,
-            &geometry,
-        )
-        .unwrap();
+        let camera = Camera::new(position, velocity, PI, 11, 11, 0.0, 0.0, 0.0, &geometry).unwrap();
         let scene = create_scene_with_camera(2.0, 3.0, 4.0, &geometry, camera, 1e-12).unwrap();
 
         let ray = scene.camera.get_ray_for(5, 5);
@@ -680,18 +669,7 @@ mod tests {
 
         let geometry = Schwarzschild::new(radius, 1e-4);
 
-        let camera = Camera::new(
-            position,
-            velocity,
-            PI / 2.0,
-            11,
-            11,
-            0.0,
-            0.0,
-            0.0,
-            &geometry,
-        )
-        .unwrap();
+        let camera = Camera::new(position, velocity, PI, 11, 11, 0.0, 0.0, 0.0, &geometry).unwrap();
         let scene =
             create_scene_with_camera(sphere_radius, 3.0, 4.0, &geometry, camera, 1e-12).unwrap();
 
@@ -711,7 +689,7 @@ mod tests {
                 0.0,
                 Point::new_cartesian(0.0, 10.0, 0.0, 0.0),
             ),
-            PI / 2.0,
+            PI,
             11,
             11,
             0.0,
@@ -742,7 +720,7 @@ mod tests {
         let camera = Camera::new(
             position,
             velocity,
-            PI / 2.0,
+            PI,
             11,
             11,
             0.0,
@@ -776,7 +754,7 @@ mod tests {
         let camera = Camera::new(
             camera_position,
             momentum,
-            PI / 2.0,
+            PI,
             11,
             11,
             PI / 2.0,
@@ -803,7 +781,7 @@ mod tests {
         let camera = Camera::new(
             Point::new_cartesian(0.0, 7.0, 0.0, 0.8),
             FourVector::new(1.0, 0.0, 0.0, 0.0, Point::new_cartesian(0.0, 7.0, 0.0, 0.8)),
-            PI / 4.0,
+            PI / 2.0,
             101,
             101,
             0.0,
@@ -859,7 +837,7 @@ mod tests {
         let space = EuclideanSpace::new();
         let pos = Point::new_cartesian(0.0, 10.0, 0.0, 0.0);
         let vel = FourVector::new(1.0, 0.0, 0.0, 0.0, pos);
-        let camera = Camera::new(pos, vel, PI / 2.0, 11, 11, 0.0, 0.0, 0.0, &space).unwrap();
+        let camera = Camera::new(pos, vel, PI, 11, 11, 0.0, 0.0, 0.0, &space).unwrap();
         let mut objects = Objects::new(&space);
         objects.add_object(Box::new(Sphere::new(
             2.0,
@@ -898,7 +876,7 @@ mod tests {
         let bh_pos = Point::new_spherical(0.0, 10.0, PI / 2.0, 0.0);
         let a = 1.0 - 1.0 / bh_pos[1];
         let bh_vel = FourVector::new(1.0 / a.sqrt(), 0.0, 0.0, 0.0, bh_pos);
-        let bh_camera = Camera::new(bh_pos, bh_vel, PI / 2.0, 11, 11, 0.0, PI, 0.0, &bh).unwrap();
+        let bh_camera = Camera::new(bh_pos, bh_vel, PI, 11, 11, 0.0, PI, 0.0, &bh).unwrap();
         let mut bh_objects = Objects::new(&bh);
         bh_objects.add_object(Box::new(Sphere::new(
             2.0,

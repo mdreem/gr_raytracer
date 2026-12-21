@@ -293,18 +293,8 @@ mod tests {
         let position = Point::new_cartesian(0.0, 0.0, 0.0, -10.0);
         let geometry = EuclideanSpace::new();
         let velocity = FourVector::new(1.0, 0.0, 0.0, 0.0, position);
-        let camera = Camera::new(
-            position,
-            velocity,
-            PI / 2.0,
-            rows,
-            cols,
-            0.0,
-            0.0,
-            0.0,
-            &geometry,
-        )
-        .unwrap();
+        let camera =
+            Camera::new(position, velocity, PI, rows, cols, 0.0, 0.0, 0.0, &geometry).unwrap();
         save_rays_to_file(rows, cols, &position, geometry, camera);
     }
 }

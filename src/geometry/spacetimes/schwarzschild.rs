@@ -529,7 +529,7 @@ mod tests {
         let camera = Camera::new(
             position,
             velocity,
-            PI / 2.0,
+            PI,
             rows,
             cols,
             0.0,
@@ -553,7 +553,7 @@ mod tests {
         let camera = Camera::new(
             position,
             velocity,
-            PI / 2.0,
+            PI,
             11,
             11,
             0.0,
@@ -584,7 +584,7 @@ mod tests {
         let camera = Camera::new(
             position,
             velocity,
-            PI / 2.0,
+            PI,
             11,
             11,
             phi,

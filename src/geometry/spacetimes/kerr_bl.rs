@@ -823,7 +823,7 @@ mod tests {
         let camera = crate::rendering::camera::Camera::new(
             position,
             velocity,
-            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
             11,
             11,
             0.0,
@@ -871,7 +871,7 @@ mod tests {
         let camera_ks = Camera::new(
             position_cart,
             velocity_ks,
-            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
             11,
             11,
             0.0,
@@ -978,7 +978,7 @@ mod tests {
             let camera = Camera::new(
                 p,
                 g.get_zamo_velocity_at(&p),
-                1.0,
+                2.0,
                 11,
                 11,
                 0.0,
@@ -1011,7 +1011,7 @@ mod tests {
                 Camera::new(
                     p,
                     g.get_zamo_velocity_at(&p),
-                    1.0,
+                    2.0,
                     11,
                     11,
                     0.0,
@@ -1136,7 +1136,7 @@ mod tests {
         let camera_kerr = Camera::new(
             position_cart,
             velocity_cart,
-            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
             11,
             11,
             0.0,
@@ -1163,7 +1163,7 @@ mod tests {
         let camera_bl = Camera::new(
             position_bl,
             velocity_bl,
-            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
             11,
             11,
             0.0,
@@ -1228,7 +1228,7 @@ mod tests {
         let camera = Camera::new(
             position_cart,
             velocity_cart,
-            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
             11,
             11,
             0.0,
@@ -1318,7 +1318,7 @@ mod tests {
         let camera = Camera::new(
             position_cart,
             velocity_cart,
-            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
             11,
             11,
             0.0,
@@ -1369,7 +1369,7 @@ mod tests {
         let camera_ks = Camera::new(
             position_cart,
             velocity_cart,
-            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
             11,
             11,
             0.0,
@@ -1420,7 +1420,7 @@ mod tests {
             Camera::new(
                 position_sph,
                 vel_sch,
-                std::f64::consts::FRAC_PI_2,
+                std::f64::consts::PI,
                 11,
                 11,
                 0.0,
@@ -1486,7 +1486,7 @@ mod tests {
         let camera_cart = Camera::new(
             position_cart,
             velocity_cart.clone(),
-            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
             11,
             11,
             0.0,
@@ -1509,7 +1509,7 @@ mod tests {
         let camera_sch = Camera::new(
             position_sph,
             velocity_sph.clone(),
-            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
             11,
             11,
             0.0,

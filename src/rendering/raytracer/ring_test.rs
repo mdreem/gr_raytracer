@@ -109,7 +109,7 @@ fn single_star_directly_behind_forms_einstein_ring() {
     let camera = Camera::new(
         position,
         velocity,
-        PI / 6.0,
+        PI / 3.0,
         height as i64,
         width as i64,
         0.0,

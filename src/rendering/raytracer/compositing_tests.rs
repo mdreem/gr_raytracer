@@ -52,7 +52,7 @@ fn renderer<'a>(
     let camera = Camera::new(
         position,
         FourVector::new(1.0, 0.0, 0.0, 0.0, position),
-        0.7,
+        1.4,
         3,
         3,
         0.0,
