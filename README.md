@@ -129,11 +129,11 @@ See [`docs/non-euclidean-spaces.md`](./docs/non-euclidean-spaces.md) for full de
 
 https://github.com/user-attachments/assets/c1ce889b-6186-4ce5-b613-fecae3af03ef
 
-- **Flyover of a Schwarzschild black hole** (background: [M25](https://commons.wikimedia.org/wiki/File:Messier_object_025.jpg)):
+- **Flyover of a Schwarzschild black hole** (`9000 K` volumetric accretion disc over the Gaia DR3 Milky Way):
 
 https://github.com/user-attachments/assets/0f3aca83-a460-4120-9d8c-220a76bd9bd5
 
-- **Lensing with background sphere** (Gaia DR3 Milky Way, `5000 K` blackbody sphere — [watch MP4](https://renders.dreevich.dev/schwarzschild/schwarzschild-lensing-sphere-transit-2026-12-20.mp4) · [gallery](https://dreevich.dev/gr_raytracer-gallery/schwarzschild/#einstein-ring-of-a-source-behind-the-hole)):
+- **Lensing with background sphere** (`5000 K` blackbody sphere sweeping behind a Schwarzschild black hole over the Gaia DR3 Milky Way):
 
 https://github.com/user-attachments/assets/2916dc44-8d0f-457b-978f-614c9efac66c
 
@@ -154,7 +154,6 @@ uv run manim scripts/animate-rays/main.py AnimateRays
 - Fuerst, S. V., & Wu, K. (2004). *Radiation transfer of emission lines in curved space-time*. *A&A*, 424, 733. [arXiv:astro-ph/0406401](https://arxiv.org/abs/astro-ph/0406401) — frame transformations for the volumetric disc.
 - Bacchini, F., Ripperda, B., Chen, A. Y., & Sironi, L. (2018). *Generalized, energy-conserving numerical simulations of particles in general relativity. I. Time-like and null geodesics*. *ApJS*, 237, 6. [arXiv:1801.02378](https://arxiv.org/abs/1801.02378) — Hamiltonian geodesic equations used by `Kerr` (Kerr–Schild).
 - Novikov, I. D., & Thorne, K. S. (1973). *Astrophysics of black holes*. In C. DeWitt & B. S. DeWitt (Eds.), *Black Holes (Les Astres Occlus)*, p. 343.
-- https://commons.wikimedia.org/wiki/File:Messier_object_025.jpg
 
 ## License
 
