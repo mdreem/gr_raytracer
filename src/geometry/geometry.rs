@@ -84,6 +84,18 @@ pub trait SupportQuantities: HasChart {
         &self,
         position: &Point<Self::Chart>,
     ) -> Result<OrbitKillingDecomposition, RaytracerError>;
+    /// The radius of the innermost stable circular orbit, where the geometry has one: inside
+    /// it, disc gas plunges (`get_plunging_velocity_at`) instead of circling.
+    fn isco_radius(&self) -> Option<f64> {
+        None
+    }
+    /// The four-velocity of disc gas inside the ISCO, see `circular_orbit::plunging_velocity`.
+    fn get_plunging_velocity_at(
+        &self,
+        _position: &Point<Self::Chart>,
+    ) -> Result<FourVector<Self::Chart>, RaytracerError> {
+        Err(RaytracerError::NoCircularOrbitPossible)
+    }
     fn get_temperature_computer(
         &self,
         temperature: f64,

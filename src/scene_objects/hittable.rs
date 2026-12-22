@@ -98,6 +98,44 @@ impl<C: GeometryChart> Segment<C> {
         hermite_coefficients(q0, q1, m0, m1)
     }
 
+    /// The momentum at segment parameter `s`, where the ray is at `point` (in the segment's
+    /// chart): the derivative of the Hermite curve, turned back from a velocity by the step
+    /// parameter into a momentum. Third order in the step size, where interpolating the two
+    /// ends' momenta linearly is second order, which near a horizon cost up to a percent of a
+    /// redshift. `None` for a segment of no length or one whose ends do not fit one ray; the
+    /// caller then falls back to the linear interpolation.
+    pub fn momentum_at(
+        &self,
+        s: f64,
+        point: &Point<C>,
+        geometry: &dyn Geometry<Chart = C>,
+    ) -> Option<FourVector<C>> {
+        let h = self.end.t - self.start.t;
+        let scale = geometry.step_parameter_scale(point);
+        if h == 0.0 || !h.is_finite() || scale == 0.0 || !scale.is_finite() {
+            return None;
+        }
+        // An azimuth that wraps between the ends would put a jump of 2 pi into the curve.
+        let unwrapped = match self.chart().azimuth_index() {
+            Some(index) => self.with_azimuth_near(self.start.x[index]),
+            None => self.clone(),
+        };
+        let [_, c1, c2, c3] = unwrapped.hermite_coefficients();
+        // The curve is only as good as its ends: along a ray the step between them is the mean
+        // of the two end velocities up to third order. Where it is far from that (a coordinate
+        // that jumps between the ends, or ends that do not belong to one ray), the derivative
+        // of the curve means nothing.
+        let step = c1 + c2 + c3;
+        let mean_velocity = c1 + c2 + c3 * 1.5;
+        if (step - mean_velocity).norm() > 1e-2 * (step.norm() + mean_velocity.norm()) {
+            return None;
+        }
+        let velocity = (c1 + c2 * (2.0 * s) + c3 * (3.0 * s * s)) / (h * scale);
+        velocity.iter().all(|c| c.is_finite()).then(|| {
+            FourVector::new(velocity[0], velocity[1], velocity[2], velocity[3], *point)
+        })
+    }
+
     /// Coefficients of the Hermite curve of the spatial position in the Cartesian view, for
     /// objects defined there. Fourth order in the step size like the curve in the chart's own
     /// coordinates, where the straight chord between the ends is second order.

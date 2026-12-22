@@ -30,6 +30,20 @@ impl Disc {
         temperature_computer: Box<dyn TemperatureComputer>,
         flux_scale: f64,
     ) -> Self {
+        // A temperature profile that ends at an inner edge (Novikov-Thorne: no flux inside the
+        // ISCO) ends the disc there too. Each hit inside it used to fail its pixel.
+        let center_disk_inner_radius = match temperature_computer.innermost_radius() {
+            Some(edge) if center_disk_inner_radius < edge => {
+                log::warn!(
+                    "Disc inner radius {} is inside the temperature profile's inner edge {} \
+                     (the ISCO); the disc starts at that edge instead.",
+                    center_disk_inner_radius,
+                    edge
+                );
+                edge
+            }
+            _ => center_disk_inner_radius,
+        };
         Self {
             center_disk_inner_radius,
             center_disk_outer_radius,
@@ -76,6 +90,13 @@ impl Disc {
             None
         }
     }
+}
+
+/// Whether disc gas at `point` is inside the innermost stable circular orbit, where it plunges.
+fn inside_isco<C: GeometryChart>(geometry: &dyn Geometry<Chart = C>, point: &Point<C>) -> bool {
+    geometry
+        .isco_radius()
+        .is_some_and(|isco| geometry.get_radial_coordinate(point) < isco)
 }
 
 impl<C: GeometryChart> Hittable<C> for Disc {
@@ -170,7 +191,11 @@ impl<C: GeometryChart> Hittable<C> for Disc {
         step: &Step<C>,
     ) -> Result<f64, RaytracerError> {
         let position = step.x;
-        let velocity = geometry.get_circular_orbit_velocity_at(&position)?;
+        let velocity = if inside_isco(geometry, &position) {
+            geometry.get_plunging_velocity_at(&position)?
+        } else {
+            geometry.get_circular_orbit_velocity_at(&position)?
+        };
         let momentum = step.p;
         Ok(geometry.inner_product(&position, &velocity, &momentum))
     }
@@ -186,7 +211,9 @@ impl<C: GeometryChart> Hittable<C> for Disc {
         point: &Point<C>,
         frequency: &RayFrequencyData,
     ) -> Result<Option<f64>, RaytracerError> {
-        if geometry.quotient().is_some() {
+        // Inside the ISCO the gas plunges: its velocity has a radial part, which is no Killing
+        // direction, so the momentum at the hit is needed there too.
+        if geometry.quotient().is_some() || inside_isco(geometry, point) {
             return Ok(None);
         }
         let orbit = geometry.circular_orbit_killing_coefficients(point)?;
@@ -505,5 +532,88 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 10);
+    }
+
+    /// The momentum at a point within a step, from the derivative of the step's Hermite curve,
+    /// keeps the ray's conserved energy and angular momentum far better than the two ends'
+    /// momenta interpolated linearly.
+    #[test]
+    fn the_momentum_within_a_step_keeps_the_constants_of_motion() {
+        use crate::geometry::geometry::{InnerProduct, SupportQuantities};
+        use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
+        use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
+        let geometry = Schwarzschild::new(2.0, 1e-4);
+        let ray = lensed_ray();
+        let constants = |x: &Point<_>, p: &FourVector<_>| {
+            let e_t = FourVector::new(1.0, 0.0, 0.0, 0.0, *x);
+            (
+                geometry.inner_product(x, &e_t, p),
+                geometry.inner_product(x, &geometry.axial_killing_vector(x), p),
+            )
+        };
+        let (p_t, p_phi) = constants(&ray.position, &ray.momentum);
+        let integrator = Integrator::new(
+            &geometry,
+            IntegrationConfiguration::new(20_000, 60.0, 0.01, 1e-9),
+        );
+        let (path, _) = integrator.integrate(&ray).unwrap();
+        let (mut worst_hermite, mut worst_linear) = (0.0f64, 0.0f64);
+        for window in path.steps.windows(2) {
+            let r = geometry.get_radial_coordinate(&window[0].x);
+            if window[0].x.chart != window[1].x.chart || r > 12.0 {
+                continue;
+            }
+            let segment = Segment::new(&window[0], &window[1], &geometry);
+            let [c0, c1, c2, c3] = segment.hermite_coefficients();
+            let s = 0.5;
+            let point = Point::new_from_vector(
+                c0 + (c1 + (c2 + c3 * s) * s) * s,
+                window[0].x.chart,
+            );
+            let error = |p: &FourVector<_>| {
+                let (t, phi) = constants(&point, p);
+                ((t - p_t) / p_t).abs().max(((phi - p_phi) / p_phi).abs())
+            };
+            let hermite = segment.momentum_at(s, &point, &geometry).unwrap();
+            let linear = FourVector::new(
+                0.5 * (window[0].p[0] + window[1].p[0]),
+                0.5 * (window[0].p[1] + window[1].p[1]),
+                0.5 * (window[0].p[2] + window[1].p[2]),
+                0.5 * (window[0].p[3] + window[1].p[3]),
+                point,
+            );
+            worst_hermite = worst_hermite.max(error(&hermite));
+            worst_linear = worst_linear.max(error(&linear));
+        }
+        assert!(worst_hermite < 2e-5, "{worst_hermite:e}");
+        assert!(
+            worst_linear > 10.0 * worst_hermite,
+            "linear {worst_linear:e}, Hermite {worst_hermite:e}"
+        );
+    }
+
+    /// A Novikov-Thorne profile has no flux inside the ISCO: a disc asked to start further in
+    /// starts at the ISCO, instead of failing every pixel that hits it there.
+    #[test]
+    fn a_disc_with_a_novikov_thorne_profile_starts_at_the_isco() {
+        use crate::rendering::light::temperature::KerrTemperatureComputer;
+        let disc = |inner: f64| {
+            Disc::new(
+                inner,
+                20.0,
+                Arc::new(CheckerMapper::new(
+                    0.0,
+                    5.0,
+                    5.0,
+                    Color::new(100, 0, 0, 255),
+                    Color::new(0, 100, 0, 255),
+                )),
+                Box::new(KerrTemperatureComputer::new(5000.0, 20.0, 0.0, 2.0).unwrap()),
+                1.0,
+            )
+        };
+        assert_eq!(disc(3.0).center_disk_inner_radius, 6.0);
+        assert_eq!(disc(8.0).center_disk_inner_radius, 8.0);
+        assert_eq!(create_disc(3.0, 8.0).center_disk_inner_radius, 3.0);
     }
 }

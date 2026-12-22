@@ -15,9 +15,9 @@ use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersectio
 /// Build the integration `Step` at the exact object intersection: the position
 /// is the already-solved intersection point (exact, not interpolated), and the
 /// momentum is linearly interpolated between `y_start` (t = 0) and `y_end`
-/// (t = 1). The momentum has no closed-form solve at the intersection, so
-/// linear interpolation in the integrator's native coordinate system is the
-/// best available estimate; using the exact intersection point for position
+/// (t = 1). `Objects::hits` replaces that momentum by the more accurate
+/// `Segment::momentum_at` where the segment has a length; this linear one is
+/// the fallback. Using the exact intersection point for position
 /// avoids the mismatch that comes from interpolating curvilinear coordinates
 /// (r, theta, phi) along what is really a straight line in Cartesian space.
 ///
@@ -218,12 +218,17 @@ impl<'a, G: Geometry> Objects<'a, G> {
             let intersection_point = hit_point
                 .chart
                 .transition_point(&hit_point, segment.chart());
-            let intersection_step = step_at_intersection(
+            let mut intersection_step = step_at_intersection(
                 &segment.start,
                 &segment.end,
                 intersection_point,
                 intersection_data.s,
             );
+            if let Some(momentum) =
+                segment.momentum_at(intersection_data.s, &intersection_point, self.geometry)
+            {
+                intersection_step.p = momentum;
+            }
             let emitter_energy = match hittable.energy_of_emitter_from_constants(
                 self.geometry,
                 &intersection_point,
@@ -636,6 +641,8 @@ mod tests {
     /// take its redshift from the ray's conserved quantities, and the chords here got momenta
     /// consistent with their ends. The disc's hits in the Cartesian charts (euclidean, kerr),
     /// where that curve is the chord, and every hit of the sphere stayed as first recorded.
+    /// The radiances of the disc hits inside the ISCO (chord 3 in the Schwarzschild rows)
+    /// were recorded once more when the gas there started to plunge instead of circling.
     #[test]
     fn sphere_and_disc_hits_are_unchanged_by_the_segment_interface() {
         use crate::geometry::atlases::spherical::SphericalChart;
@@ -685,7 +692,7 @@ mod tests {
             "schwarzschild chord 2 radiance: Ok(Some([0.4317802263901803, 0.25013449235700524, 0.07655363029453913, 0.0]))",
             "schwarzschild chord 3 object 0: None",
             "schwarzschild chord 3 object 1: Some(([0.0, 5.792046404440656, 1.5707963267948966, -2.1341564401490394], 0.42024944486027055, 0.37374055136635975, 0.2801718070314133))",
-            "schwarzschild chord 3 radiance: Ok(Some([0.06849313234327761, 0.03791206609468497, 0.29428082489912355, 0.0]))",
+            "schwarzschild chord 3 radiance: Ok(Some([0.0698934650600231, 0.038687173097321795, 0.3002973560887289, 0.0]))",
             "schwarzschild-rotated chord 0 object 0: Some(([0.0, 9.386550552250034, 1.5370886214215247, -1.513984411802671], 0.41470942871491023, 0.135525905980047, 0.32678335912568257))",
             "schwarzschild-rotated chord 0 object 1: None",
             "schwarzschild-rotated chord 0 radiance: Ok(Some([0.36584382838054486, 0.21193689451451936, 0.06486326022274741, 0.0]))",
@@ -697,7 +704,7 @@ mod tests {
             "schwarzschild-rotated chord 2 radiance: Ok(Some([0.42631179557984444, 0.2469665771049142, 0.07558409022540354, 0.0]))",
             "schwarzschild-rotated chord 3 object 0: None",
             "schwarzschild-rotated chord 3 object 1: Some(([0.0, 5.489578384922177, 2.641231042150452, -3.141592653589793], 0.44044878488444195, 0.39108585934780515, 0.4651479134873053))",
-            "schwarzschild-rotated chord 3 radiance: Ok(Some([1.103777211058049, 0.6394288934244606, 0.19569713335255468, 0.0]))",
+            "schwarzschild-rotated chord 3 radiance: Ok(Some([0.1341165320310864, 0.07769501381928214, 0.023778549322023796, 0.0]))",
             "kerr chord 0 object 0: Some(([0.0, 0.5326783359125683, 0.31633916795628414, 9.366083204371588], 0.41470942871491023, 0.135525905980047, 0.32678335912568257))",
             "kerr chord 0 object 1: None",
             "kerr chord 0 radiance: Ok(Some([0.07488818250317172, 0.0433834538245905, 0.013277500650521136, 0.0]))",

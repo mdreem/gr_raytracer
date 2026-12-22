@@ -297,6 +297,24 @@ impl SupportQuantities for Schwarzschild {
         SphericalChart::physical_axial_vector(position)
     }
 
+    fn isco_radius(&self) -> Option<f64> {
+        Some(circular_orbit::r_isco(self.radius, 0.0))
+    }
+
+    fn get_plunging_velocity_at(
+        &self,
+        position: &Point<SphericalChart>,
+    ) -> Result<FourVector<SphericalChart>, RaytracerError> {
+        let u = circular_orbit::plunging_velocity(
+            self.radius,
+            0.0,
+            self.get_radial_coordinate(position),
+        )?;
+        // r is the same coordinate in every rotated chart, so d_r is (0, 1, 0, 0) in each.
+        Ok(FourVector::new(u.u_t, u.u_r, 0.0, 0.0, *position)
+            + u.u_phi * self.axial_killing_vector(position))
+    }
+
     fn circular_orbit_killing_coefficients(
         &self,
         position: &Point<SphericalChart>,

@@ -6,6 +6,10 @@ use std::f64::consts::PI;
 /// Trait for computing the temperature at a given radius.
 pub trait TemperatureComputer: Sync {
     fn compute_temperature(&self, radius: f64) -> Result<f64, RaytracerError>;
+    /// The smallest radius the profile is defined at, if it has an inner edge.
+    fn innermost_radius(&self) -> Option<f64> {
+        None
+    }
 }
 
 /// A temperature computer that returns a constant temperature.
@@ -93,9 +97,19 @@ impl KerrTemperatureComputer {
 
         // Build radial temperature profile
         let mut profile = Vec::with_capacity(NUM_LUT_STEPS);
-        let radial_profile_step = (effective_outer_radius - r_isco) / (NUM_LUT_STEPS - 1) as f64;
+        // Even steps in s = sqrt(r - r_isco), not in r: the temperature leaves the ISCO like
+        // sqrt(r - r_isco), where its slope by r is infinite and a table even in r, read
+        // linearly, was off by 1e-3 of the flux. In s it starts linearly, and the samples lie
+        // densest where the profile is steepest.
+        let profile_step =
+            (effective_outer_radius - r_isco).sqrt() / (NUM_LUT_STEPS - 1) as f64;
         for i in 0..NUM_LUT_STEPS {
-            let r = r_isco + (i as f64) * radial_profile_step;
+            let s = i as f64 * profile_step;
+            let r = if i == NUM_LUT_STEPS - 1 {
+                effective_outer_radius
+            } else {
+                r_isco + s * s
+            };
             let f_val = tmp_computer.compute_f(r)?;
             let temp = (f_val / sigma_sb).max(0.0).powf(0.25);
             profile.push((r, temp));
@@ -180,8 +194,12 @@ impl KerrTemperatureComputer {
         let h = 1e-6 * r.max(1.0);
 
         if r - h < self.r_isco {
-            // forward difference near ISCO to avoid going below ISCO
-            Ok((self.conserved_angular_momentum(r + h)? - self.conserved_angular_momentum(r)?) / h)
+            // One-sided near the ISCO, to avoid going below it; second order like the
+            // central difference used elsewhere.
+            Ok((-3.0 * self.conserved_angular_momentum(r)?
+                + 4.0 * self.conserved_angular_momentum(r + h)?
+                - self.conserved_angular_momentum(r + 2.0 * h)?)
+                / (2.0 * h))
         } else {
             Ok((self.conserved_angular_momentum(r + h)?
                 - self.conserved_angular_momentum(r - h)?)
@@ -189,10 +207,12 @@ impl KerrTemperatureComputer {
         }
     }
 
+    /// dOmega/dr of Omega = sqrt(M) / (r^(3/2) + a sqrt(M)), in closed form:
+    /// -(3/2) sqrt(r) Omega^2 / sqrt(M). A central difference with h = 1e-10 stood here; at
+    /// that step, rounding leaves it only about six digits.
     fn d_omega_dr(&self, r: f64) -> f64 {
-        let h = 1e-10;
-
-        (self.angular_velocity(r + h) - self.angular_velocity(r - h)) / (2.0 * h)
+        let omega = self.angular_velocity(r);
+        -1.5 * r.sqrt() * omega * omega / (0.5 * self.radius).sqrt()
     }
 
     fn compute_f(&self, r: f64) -> Result<f64, RaytracerError> {
@@ -242,6 +262,10 @@ impl KerrTemperatureComputer {
 const SIGMA_SB: f64 = 1.0; // Set to 1.0 as this will get calibrated later on anyway.
 
 impl TemperatureComputer for KerrTemperatureComputer {
+    fn innermost_radius(&self) -> Option<f64> {
+        Some(self.r_isco)
+    }
+
     fn compute_temperature(&self, radius: f64) -> Result<f64, RaytracerError> {
         if !radius.is_finite() {
             error!("Radius {} is not finite", radius);
@@ -261,7 +285,7 @@ impl TemperatureComputer for KerrTemperatureComputer {
             return Err(RaytracerError::BelowRISCO);
         }
 
-        // Use radial temperature profile for fast lookup with linear interpolation.
+        // Use radial temperature profile for fast lookup with linear interpolation in s.
         let (first_r, first_t) = *self
             .radial_temperature_profile
             .first()
@@ -290,8 +314,9 @@ impl TemperatureComputer for KerrTemperatureComputer {
         let (r0, t0) = self.radial_temperature_profile[idx];
         let (r1, t1) = self.radial_temperature_profile[idx + 1];
 
-        // Linear interpolation
-        let t = (radius - r0) / (r1 - r0);
+        // Linear interpolation in s = sqrt(r - r_isco), the variable the table is even in.
+        let s = |r: f64| (r - self.r_isco).max(0.0).sqrt();
+        let t = (s(radius) - s(r0)) / (s(r1) - s(r0));
         let temperature = t0 + t * (t1 - t0);
 
         Ok(temperature)
@@ -381,5 +406,48 @@ mod tests {
         // between the two must be rejected as below the ISCO.
         assert!(computer.compute_temperature(2.0).is_err());
         assert!(computer.compute_temperature(5.0).is_ok());
+    }
+
+    #[test]
+    fn d_omega_dr_matches_a_difference_quotient() {
+        for a in [0.0, 0.3, -0.45] {
+            let computer = KerrTemperatureComputer::new(1.0, 40.0, a, 1.0).unwrap();
+            for r in [3.5, 6.0, 12.0, 30.0] {
+                let h = 1e-5 * r;
+                let numeric = (computer.angular_velocity(r + h) - computer.angular_velocity(r - h))
+                    / (2.0 * h);
+                let exact = computer.d_omega_dr(r);
+                assert!(
+                    (exact - numeric).abs() < 1e-8 * exact.abs(),
+                    "a = {a}, r = {r}: {exact} vs {numeric}"
+                );
+            }
+        }
+    }
+
+    /// Without spin the flux is the closed form of Page and Thorne that Luminet (1979) plots:
+    /// F(x) proportional to [sqrt(x) - sqrt(6) + (sqrt(3)/2) ln(((sqrt(x) + sqrt(3)) (sqrt(6) -
+    /// sqrt(3))) / ((sqrt(x) - sqrt(3)) (sqrt(6) + sqrt(3))))] / ((x - 3) x^(5/2)), x = r / M,
+    /// with its maximum at x = 9.55.
+    #[test]
+    fn schwarzschild_flux_follows_the_page_thorne_closed_form() {
+        let closed_form = |x: f64| {
+            let (s3, s6, sx) = (3f64.sqrt(), 6f64.sqrt(), x.sqrt());
+            (sx - s6 + 0.5 * s3 * (((sx + s3) * (s6 - s3)) / ((sx - s3) * (s6 + s3))).ln())
+                / ((x - 3.0) * x.powf(2.5))
+        };
+        let peak = (0..40_000)
+            .map(|i| closed_form(9.0 + 1e-4 * i as f64))
+            .fold(0.0, f64::max);
+        // r_s = 2, so r is in units of M; the peak temperature is 1, so T^4 is F / F_max.
+        let computer = KerrTemperatureComputer::new(1.0, 60.0, 0.0, 2.0).unwrap();
+        for r in [6.5, 7.0, 8.0, 9.55, 12.0, 20.0, 40.0] {
+            let flux = computer.compute_temperature(r).unwrap().powi(4);
+            let expected = closed_form(r) / peak;
+            assert!(
+                (flux - expected).abs() < 5e-5 * expected,
+                "r = {r}: {flux} vs {expected}"
+            );
+        }
     }
 }

@@ -6,6 +6,7 @@
 
 use nalgebra::{Const, Matrix4};
 
+use crate::geometry::atlases::Atlas;
 use crate::geometry::atlases::kerr::KerrChart;
 use crate::geometry::circular_orbit::{self, OrbitKillingDecomposition};
 use crate::geometry::coordinates::boyer_lindquist::BoyerLindquistData;
@@ -271,6 +272,108 @@ impl KerrBL {
     pub fn cartesian_to_bl(&self, position: &Point<CartesianChart>) -> Point<KerrChart> {
         KerrChart::point_from_cartesian(self.boyer_lindquist_chart(), position)
     }
+
+    /// The Boyer-Lindquist r and theta of a point in either chart of the atlas. Rays are in the
+    /// Kerr-Schild chart while they are close to the spin axis.
+    fn r_theta(&self, position: &Point<KerrChart>) -> (f64, f64) {
+        match position.chart {
+            KerrChart::BoyerLindquist(_) => (position[1], position[2]),
+            KerrChart::KerrSchild(d) => {
+                let r = d.bl_radius(&position.vector);
+                let theta = if r == 0.0 {
+                    0.0
+                } else {
+                    (position[3] / r).clamp(-1.0, 1.0).acos()
+                };
+                (r, theta)
+            }
+        }
+    }
+
+    /// The covariant metric at a point, in the coordinates of the point's chart.
+    fn metric_at(&self, position: &Point<KerrChart>) -> Matrix4<f64> {
+        match position.chart {
+            KerrChart::BoyerLindquist(_) => {
+                metric_bl(self.radius, self.a, position[1], position[2])
+            }
+            KerrChart::KerrSchild(_) => crate::geometry::spacetimes::kerr::metric(
+                self.radius,
+                self.a,
+                position[1],
+                position[2],
+                position[3],
+            ),
+        }
+    }
+
+    /// u^t d_t + u^phi d_phi at a point, in its chart. The two Killing vectors are the same
+    /// fields in both charts: d_t is (1, 0, 0, 0) in each, and d_phi is (0, 0, 0, 1) in
+    /// Boyer-Lindquist and (0, -y, x, 0) in Kerr-Schild coordinates.
+    fn killing_combination(
+        &self,
+        position: &Point<KerrChart>,
+        u_t: f64,
+        u_phi: f64,
+    ) -> FourVector<KerrChart> {
+        match position.chart {
+            KerrChart::BoyerLindquist(_) => FourVector::new(u_t, 0.0, 0.0, u_phi, *position),
+            KerrChart::KerrSchild(_) => FourVector::new(
+                u_t,
+                -position[2] * u_phi,
+                position[1] * u_phi,
+                0.0,
+                *position,
+            ),
+        }
+    }
+
+    /// A point or vector of either chart in Boyer-Lindquist coordinates.
+    fn point_in_bl(&self, position: &Point<KerrChart>) -> Point<KerrChart> {
+        position
+            .chart
+            .transition_point(position, self.boyer_lindquist_chart())
+    }
+
+    /// E, L_z and Q of a momentum in the Kerr-Schild chart, without going through
+    /// Boyer-Lindquist coordinates: rays are in this chart because those are singular nearby.
+    ///
+    /// d_theta at fixed r and azimuth is the same field in both charts (their times and
+    /// azimuths differ by functions of r only), and in Kerr-Schild coordinates it is
+    /// (0, x cot(theta), y cot(theta), -r sin(theta)). With rho² = x² + y² = (r² + a²) sin²(theta)
+    /// both p_theta and L_z / sin(theta) are projections on unit vectors of the x-y plane,
+    /// which stay finite on the axis.
+    fn constants_of_motion_kerr_schild(
+        &self,
+        position: &Point<KerrChart>,
+        momentum: &FourVector<KerrChart>,
+    ) -> ConstantsOfMotion {
+        let (x, y) = (position[1], position[2]);
+        let (r, theta) = self.r_theta(position);
+        let p_cov = self.metric_at(position) * momentum.vector;
+        let e = -p_cov[0];
+        let l_z = x * p_cov[2] - y * p_cov[1];
+
+        let rho = x.hypot(y);
+        // On the axis itself every direction of the plane is radial; L_z is zero there.
+        let (unit_x, unit_y) = if rho > 0.0 {
+            (x / rho, y / rho)
+        } else {
+            (1.0, 0.0)
+        };
+        let scale = (r * r + self.a * self.a).sqrt();
+        let (sin_t, cos_t) = theta.sin_cos();
+        let p_theta =
+            cos_t * scale * (unit_x * p_cov[1] + unit_y * p_cov[2]) - r * sin_t * p_cov[3];
+        let l_z_over_sin = scale * (unit_x * p_cov[2] - unit_y * p_cov[1]);
+        let q = p_theta * p_theta
+            + cos_t * cos_t * (l_z_over_sin * l_z_over_sin - self.a * self.a * e * e);
+
+        let mut constants = ConstantsOfMotion::default();
+        constants.push("E", e);
+        constants.push("L_z", l_z);
+        constants.push("Q", q);
+        constants
+    }
 }
 
 impl Signature for KerrBL {
@@ -286,9 +389,7 @@ impl InnerProduct for KerrBL {
         v: &FourVector<KerrChart>,
         w: &FourVector<KerrChart>,
     ) -> f64 {
-        let r = position[1];
-        let theta = position[2];
-        let g = metric_bl(self.radius, self.a, r, theta);
+        let g = self.metric_at(position);
 
         let mut result = 0.0;
         for mu in 0..4 {
@@ -306,21 +407,17 @@ impl SupportQuantities for KerrBL {
         // convention. Does not exist inside the ergosphere (g_tt >= 0 there;
         // components become non-finite); use get_zamo_velocity_at for a frame
         // that exists everywhere outside the horizon.
-        let (r, theta) = (position[1], position[2]);
+        let (r, theta) = self.r_theta(position);
         let sig = sigma(r, self.a, theta);
         let ut = (1.0 - self.radius * r / sig).sqrt().recip();
-        FourVector::new(ut, 0.0, 0.0, 0.0, *position)
+        self.killing_combination(position, ut, 0.0)
     }
 
     fn get_zamo_velocity_at(&self, position: &Point<KerrChart>) -> FourVector<KerrChart> {
         // ZAMO (zero angular momentum observer) velocity.
-        let c = circular_orbit::zamo_killing_coefficients(
-            self.radius,
-            self.a,
-            position[1],
-            position[2],
-        );
-        FourVector::new(c.u_t, 0.0, 0.0, c.u_phi, *position)
+        let (r, theta) = self.r_theta(position);
+        let c = circular_orbit::zamo_killing_coefficients(self.radius, self.a, r, theta);
+        self.killing_combination(position, c.u_t, c.u_phi)
     }
 
     fn get_circular_orbit_velocity_at(
@@ -328,11 +425,25 @@ impl SupportQuantities for KerrBL {
         position: &Point<KerrChart>,
     ) -> Result<FourVector<KerrChart>, RaytracerError> {
         let c = self.circular_orbit_killing_coefficients(position)?;
-        Ok(FourVector::new(c.u_t, 0.0, 0.0, c.u_phi, *position))
+        Ok(self.killing_combination(position, c.u_t, c.u_phi))
     }
 
-    fn axial_killing_vector(&self, _position: &Point<KerrChart>) -> FourVector<KerrChart> {
-        FourVector::new(0.0, 0.0, 0.0, 1.0, *_position)
+    fn axial_killing_vector(&self, position: &Point<KerrChart>) -> FourVector<KerrChart> {
+        self.killing_combination(position, 0.0, 1.0)
+    }
+
+    fn isco_radius(&self) -> Option<f64> {
+        (self.a.abs() <= self.radius / 2.0).then(|| circular_orbit::r_isco(self.radius, self.a))
+    }
+
+    fn get_plunging_velocity_at(
+        &self,
+        position: &Point<KerrChart>,
+    ) -> Result<FourVector<KerrChart>, RaytracerError> {
+        let at = self.point_in_bl(position);
+        let u = circular_orbit::plunging_velocity(self.radius, self.a, at[1])?;
+        let velocity = FourVector::new(u.u_t, u.u_r, 0.0, u.u_phi, at);
+        Ok(at.chart.transition_four_vector(&velocity, position.chart))
     }
 
     fn circular_orbit_killing_coefficients(
@@ -446,13 +557,6 @@ impl Geometry for KerrBL {
         matrix
     }
 
-    // TODO: Let the solver dispatch on the chart (Kerr-Schild near the axis), then drop this
-    // override.
-    /// The solver integrates in Boyer-Lindquist coordinates only.
-    fn integration_chart(&self, _position: &Point<KerrChart>) -> KerrChart {
-        self.boyer_lindquist_chart()
-    }
-
     fn singular_disc_radius(&self) -> Option<f64> {
         // Massless Kerr is Minkowski space: r = 0 is no singularity there.
         (self.a.abs() > self.radius / 2.0 && self.radius > 0.0).then_some(self.a.abs())
@@ -467,7 +571,7 @@ impl Geometry for KerrBL {
         // Guard against FP rounding at extremal Kerr (a == M).
         let disc = (m * m - self.a * self.a).max(0.0);
         let r_plus = m + disc.sqrt();
-        position[1] <= r_plus + self.horizon_epsilon
+        self.get_radial_coordinate(position) <= r_plus + self.horizon_epsilon
     }
 
     fn closed_orbit(
@@ -482,7 +586,7 @@ impl Geometry for KerrBL {
         // condition `r <= self.radius` only matched rays inside the
         // horizon, which the dedicated `inside_horizon` stop already
         // handles.
-        let r = position[1];
+        let r = self.get_radial_coordinate(position);
         step_index == max_steps - 1 && r < TRAPPED_ORBIT_RADIUS_FACTOR * self.radius
     }
 
@@ -490,6 +594,16 @@ impl Geometry for KerrBL {
         &self,
         momentum: &FourVector<Self::Chart>,
     ) -> Box<dyn GeodesicSolver<Chart = Self::Chart>> {
+        // Close to the spin axis the atlas hands the ray to the Kerr-Schild chart, where the
+        // separated Boyer-Lindquist equations (L_z / sin^2(theta)) are singular. Its solver runs
+        // in Mino time like this one, so that `Step::t` keeps its meaning across the switch.
+        if let KerrChart::KerrSchild(_) = momentum.at.chart {
+            return crate::geometry::spacetimes::kerr::mino_kerr_schild_solver(
+                momentum.at.chart,
+                self.radius,
+                self.a,
+            );
+        }
         let (r, theta, _phi_bl) = (momentum.at[1], momentum.at[2], momentum.at[3]);
 
         // Compute conserved quantities (E, L_z, Q) via the BL metric.
@@ -522,7 +636,7 @@ impl Geometry for KerrBL {
     }
 
     fn get_radial_coordinate(&self, position: &Point<KerrChart>) -> f64 {
-        position[1]
+        self.r_theta(position).0
     }
 
     fn analytic_capture(
@@ -534,7 +648,8 @@ impl Geometry for KerrBL {
     }
 
     fn step_parameter_scale(&self, position: &Point<KerrChart>) -> f64 {
-        sigma(position[1], self.a, position[2])
+        let (r, theta) = self.r_theta(position);
+        sigma(r, self.a, theta)
     }
 
     fn get_constants_of_motion(
@@ -542,6 +657,9 @@ impl Geometry for KerrBL {
         position: &Point<KerrChart>,
         momentum: &FourVector<KerrChart>,
     ) -> ConstantsOfMotion {
+        if let KerrChart::KerrSchild(_) = position.chart {
+            return self.constants_of_motion_kerr_schild(position, momentum);
+        }
         let r = position[1];
         let theta = position[2];
         let g = metric_bl(self.radius, self.a, r, theta);
@@ -572,6 +690,53 @@ impl Geometry for KerrBL {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The constants of a momentum in the Kerr-Schild chart are those of the same momentum in
+    /// Boyer-Lindquist coordinates, and they exist on the spin axis, where the latter do not.
+    #[test]
+    fn constants_of_motion_agree_between_the_charts_and_exist_on_the_axis() {
+        use crate::geometry::atlases::Atlas;
+        let geometry = KerrBL::new(2.0, 0.9, 1e-4);
+        let bl = geometry.boyer_lindquist_chart();
+        let ks = crate::geometry::spacetimes::kerr::Kerr::new(2.0, 0.9, 1e-4).kerr_schild_chart();
+        for &(theta, phi) in &[(0.05, 0.3), (0.4, -2.0), (1.3, 1.0), (3.0, 2.5)] {
+            let at = Point::new(0.0, 5.0, theta, phi, bl);
+            let momentum = FourVector::new(1.3, -0.7, 0.11, 0.05, at);
+            let expected = geometry.get_constants_of_motion(&at, &momentum);
+            let moved = bl.transition_four_vector(&momentum, ks);
+            let actual = geometry.get_constants_of_motion(&moved.at, &moved);
+            for (expected, actual) in expected.as_slice().iter().zip(actual.as_slice()) {
+                assert_eq!(expected.0, actual.0);
+                assert_abs_diff_eq!(expected.1, actual.1, epsilon = 1e-9 * (1.0 + expected.1.abs()));
+            }
+        }
+
+        // The ray of the review: it rounds onto the axis at the first change of chart.
+        let on_axis = Point::new(0.0, 0.0, 0.0, 10.0, ks);
+        let momentum = FourVector::new(1.25, 0.1, -0.2, 1.0, on_axis);
+        let constants = geometry.get_constants_of_motion(&on_axis, &momentum);
+        assert!(constants.as_slice().iter().all(|(_, value)| value.is_finite()));
+        assert_abs_diff_eq!(constants.as_slice()[1].1, 0.0);
+    }
+
+    /// A ray that starts so close to the axis that the change of chart rounds it onto the
+    /// axis used to panic in the Boyer-Lindquist Jacobian when its constants were recorded.
+    #[test]
+    fn a_ray_along_the_spin_axis_escapes() {
+        use crate::rendering::integration::integrator::{
+            IntegrationConfiguration, Integrator, StopReason,
+        };
+        let geometry = KerrBL::new(2.0, 0.0, 1e-4);
+        let at = Point::new(0.0, 10.0, 1.01e-8, 0.0, geometry.boyer_lindquist_chart());
+        let ray = Ray::new(0, 0, at, FourVector::new(1.25, 1.0, 0.0, 0.0, at));
+        let integrator = Integrator::new(
+            &geometry,
+            IntegrationConfiguration::new(20_000, 2000.0, 0.01, 1e-12),
+        );
+        let (path, stop) = integrator.integrate(&ray).unwrap();
+        assert_eq!(stop, Some(StopReason::CelestialSphereReached));
+        assert!(path.steps.iter().all(|step| step.x.vector.iter().all(|c| c.is_finite())));
+    }
     use crate::geometry::coordinates::conversion::CartesianConvertible;
     use crate::rendering::ray::Ray;
     use approx::assert_abs_diff_eq;
@@ -1641,10 +1806,11 @@ mod tests {
         assert_abs_diff_eq!(rhs[7], 0.0, epsilon = 1e-12);
     }
 
-    /// Rays with L_z = 0 pass exactly through the spin axis, and theta leaves [0, pi] there.
-    /// A ZAMO camera in the plane y = 0 looking at the hole has them down its centre column.
-    /// Where such a ray ends on the sky, and which way it travels there, must agree with the
-    /// Kerr-Schild solver, which has no axis singularity.
+    /// Rays with L_z = 0 pass exactly through the spin axis, where the Boyer-Lindquist chart is
+    /// singular; rays with a small L_z pass close by. A ZAMO camera in the plane y = 0 looking
+    /// at the hole has the first down its centre column and the second next to it. The atlas
+    /// hands both to the Kerr-Schild chart near the axis, so where they end on the sky, and
+    /// which way they travel there, agrees with the all-Kerr-Schild solver to the tolerance.
     #[test]
     fn rays_through_the_spin_axis_reach_the_same_sky_as_in_kerr_schild() {
         use crate::geometry::atlases::Atlas;
@@ -1681,9 +1847,9 @@ mod tests {
         let bl_integrator = Integrator::new(&bl_geometry, configuration.clone());
         let ks_integrator = Integrator::new(&ks_geometry, configuration);
 
-        let (mut escaped, mut past_a_pole) = (0, 0);
-        for row in 0..n {
-            let ray = camera.get_ray_for(row, n / 2);
+        let (mut escaped, mut switched) = (0, 0);
+        for (row, col) in (0..n).flat_map(|row| [n / 2 - 1, n / 2, n / 2 + 1].map(|col| (row, col))) {
+            let ray = camera.get_ray_for(row, col);
             let (bl_path, bl_stop) = bl_integrator.integrate(&ray).unwrap();
             // Captured rays end at the horizon, not on the sky.
             if bl_stop != Some(StopReason::CelestialSphereReached) {
@@ -1691,7 +1857,7 @@ mod tests {
             }
             let ks_ray = Ray::new(
                 row,
-                n / 2,
+                col,
                 ray.position.chart.transition_point(&ray.position, ks),
                 ray.momentum
                     .at
@@ -1699,23 +1865,29 @@ mod tests {
                     .transition_four_vector(&ray.momentum, ks),
             );
             let (ks_path, ks_stop) = ks_integrator.integrate(&ks_ray).unwrap();
-            assert_eq!(bl_stop, ks_stop, "row {row}");
+            assert_eq!(bl_stop, ks_stop, "row {row} column {col}");
             escaped += 1;
             let (bl_end, ks_end) = (bl_path.steps.last().unwrap(), ks_path.steps.last().unwrap());
-            if !(0.0..=PI).contains(&bl_end.x[2]) && bl_end.x[2].sin() < 0.0 {
-                past_a_pole += 1;
+            if bl_path
+                .steps
+                .iter()
+                .any(|step| matches!(step.x.chart, KerrChart::KerrSchild(_)))
+            {
+                switched += 1;
             }
             let direction =
                 |p: &FourVector<KerrChart>| p.to_cartesian().get_spatial_vector().normalize();
             let (bl_direction, ks_direction) = (direction(&bl_end.p), direction(&ks_end.p));
             assert!(
-                (bl_direction - ks_direction).norm() < 1e-6,
-                "row {row}: {bl_direction:?} vs {ks_direction:?}"
+                (bl_direction - ks_direction).norm() < 1e-7,
+                "row {row} column {col}: {bl_direction:?} vs {ks_direction:?}"
             );
             let (bl_sky, ks_sky) = (bl_end.x.get_as_spherical(), ks_end.x.get_as_spherical());
+            // The two paths end at different steps beyond the celestial sphere, and the position
+            // angle still creeps there by (impact parameter) / r: compare it more loosely.
             assert_abs_diff_eq!(bl_sky[1], ks_sky[1], epsilon = 1e-5);
         }
-        assert!(escaped >= 10, "{escaped} rays escaped");
-        assert!(past_a_pole >= 3, "{past_a_pole} rays ended past a pole");
+        assert!(escaped >= 30, "{escaped} rays escaped");
+        assert!(switched >= 10, "{switched} rays used the Kerr-Schild chart");
     }
 }

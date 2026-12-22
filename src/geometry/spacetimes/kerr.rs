@@ -199,6 +199,54 @@ fn momentum_rate(radius: f64, a: f64, x: f64, y: f64, z: f64, p: &Vector4<f64>) 
     rate
 }
 
+/// The Kerr-Schild solver run in Mino time instead of the affine parameter, for a geometry
+/// whose other chart integrates in Mino time (`KerrBL`): `Step::t` then means the same on both
+/// sides of a chart switch. With d(affine) = Sigma d(Mino) every derivative is the affine one
+/// times Sigma = r^2 + a^2 cos^2(theta); the state itself (position and covariant momentum) is
+/// the same.
+struct MinoKerrSchildSolver(KerrSolver);
+
+/// Sigma = r^2 + a^2 cos^2(theta) at a point in Kerr-Schild coordinates, where cos(theta) = z / r.
+pub(crate) fn sigma_kerr_schild(a: f64, x: f64, y: f64, z: f64) -> f64 {
+    let r_sqr = compute_r_sqr(a, x, y, z);
+    r_sqr + a * a * z * z / r_sqr
+}
+
+/// A solver for the Kerr-Schild `chart` that integrates in Mino time.
+pub(crate) fn mino_kerr_schild_solver(
+    chart: KerrChart,
+    radius: f64,
+    a: f64,
+) -> Box<dyn GeodesicSolver<Chart = KerrChart>> {
+    Box::new(MinoKerrSchildSolver(KerrSolver { chart, radius, a }))
+}
+
+impl OdeFunction<Const<8>> for MinoKerrSchildSolver {
+    fn apply(&self, t: f64, y: &OVector<f64, Const<8>>) -> OVector<f64, Const<8>> {
+        self.geodesic(t, y)
+    }
+}
+
+impl GeodesicSolver for MinoKerrSchildSolver {
+    type Chart = KerrChart;
+
+    fn chart(&self) -> Self::Chart {
+        self.0.chart
+    }
+
+    fn geodesic(&self, t: f64, y: &EquationOfMotionState) -> EquationOfMotionState {
+        sigma_kerr_schild(self.0.a, y[1], y[2], y[3]) * self.0.geodesic(t, y)
+    }
+
+    fn create_initial_state(&self, momentum: &FourVector<Self::Chart>) -> EquationOfMotionState {
+        self.0.create_initial_state(momentum)
+    }
+
+    fn momentum_from_state(&self, y: &EquationOfMotionState) -> FourVector<KerrChart> {
+        self.0.momentum_from_state(y)
+    }
+}
+
 impl GeodesicSolver for KerrSolver {
     type Chart = KerrChart;
 
@@ -402,9 +450,9 @@ impl Geometry for Kerr {
         matrix
     }
 
-    // TODO: Let the solver dispatch on the chart (Boyer-Lindquist away from the axis), then
-    // drop this override.
-    /// The solver integrates in Kerr-Schild coordinates only.
+    /// This geometry integrates in Kerr-Schild coordinates only, by choice: they are regular
+    /// on the spin axis and through the horizon, so there is no place where the atlas' other
+    /// chart would do better. `KerrBL` is the geometry that switches between the two.
     fn integration_chart(&self, _position: &Point<KerrChart>) -> KerrChart {
         self.kerr_schild_chart()
     }
@@ -607,6 +655,28 @@ impl SupportQuantities for Kerr {
     fn axial_killing_vector(&self, position: &Point<KerrChart>) -> FourVector<KerrChart> {
         // d_phi = x d_y - y d_x in the Kerr-Schild Cartesian chart.
         FourVector::new(0.0, -position[2], position[1], 0.0, *position)
+    }
+
+    fn isco_radius(&self) -> Option<f64> {
+        (self.a.abs() <= self.radius / 2.0).then(|| circular_orbit::r_isco(self.radius, self.a))
+    }
+
+    fn get_plunging_velocity_at(
+        &self,
+        position: &Point<KerrChart>,
+    ) -> Result<FourVector<KerrChart>, RaytracerError> {
+        use crate::geometry::atlases::Atlas;
+        use crate::geometry::coordinates::boyer_lindquist::BoyerLindquistData;
+        // Assembled in Boyer-Lindquist components and carried over by the atlas; the
+        // divergence of the components at the horizon cancels in Kerr-Schild coordinates.
+        let bl = KerrChart::BoyerLindquist(BoyerLindquistData {
+            a: self.a,
+            r_s: self.radius,
+        });
+        let at = position.chart.transition_point(position, bl);
+        let u = circular_orbit::plunging_velocity(self.radius, self.a, at[1])?;
+        let velocity = FourVector::new(u.u_t, u.u_r, 0.0, u.u_phi, at);
+        Ok(bl.transition_four_vector(&velocity, position.chart))
     }
 
     fn circular_orbit_killing_coefficients(

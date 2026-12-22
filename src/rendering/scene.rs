@@ -133,7 +133,9 @@ fn compute_accumulated_angular_distance<C: CartesianConvertible>(steps: &[Step<C
         }
         let r_hat = r / n;
         if let Some(p) = prev {
-            angular_distance += p.dot(&r_hat).clamp(-1.0, 1.0).acos();
+            // atan2 of the cross and dot products: acos of the dot product alone loses half
+            // the digits for the small angles between neighbouring steps.
+            angular_distance += p.cross(&r_hat).norm().atan2(p.dot(&r_hat));
         }
         prev = Some(r_hat);
     }
@@ -1014,5 +1016,137 @@ mod tests {
         assert!(
             (unit((theta, phi)) - nalgebra::Vector3::new(3.0, 4.0, 12.0) / 13.0).norm() < 1e-12
         );
+    }
+
+    /// The same rays through the same scene in the two Kerr geometries, whose solvers, charts
+    /// and parameters differ (separated equations in Mino time with a chart switch near the
+    /// axis; a Hamiltonian in Kerr-Schild coordinates): the colours must agree. The disc reaches
+    /// from outside the ISCO to near the horizon, so its hits cover gas on circular orbits,
+    /// whose redshift comes from the ray's conserved quantities, and plunging gas, whose
+    /// redshift needs the momentum at the hit.
+    #[test]
+    fn both_kerr_geometries_render_the_same_colours() {
+        use crate::geometry::atlases::Atlas;
+        use crate::geometry::atlases::kerr::KerrChart;
+        use crate::geometry::coordinates::conversion::CartesianConvertible;
+        use crate::geometry::geometry::{Geometry, SupportQuantities};
+        use crate::geometry::spacetimes::kerr::Kerr;
+        use crate::geometry::spacetimes::kerr_bl::KerrBL;
+        use crate::rendering::integration::integrator::IntegrationConfiguration;
+        use crate::rendering::light::color::Color;
+        use crate::rendering::light::temperature::ConstantTemperatureComputer;
+        use crate::rendering::ray::Ray;
+        use crate::rendering::texture::{BlackBodyMapper, CheckerMapper, TextureData};
+        use crate::scene_objects::disc::Disc;
+        use crate::scene_objects::objects::Objects;
+        use std::sync::Arc;
+
+        fn scene<G: Geometry>(geometry: &G, camera: Camera<G::Chart>) -> Scene<'_, G> {
+            let sky = Arc::new(CheckerMapper::new(
+                0.0,
+                7.0,
+                7.0,
+                Color::new(0, 255, 0, 255),
+                Color::new(0, 100, 0, 255),
+            ));
+            let mut objects = Objects::new(geometry);
+            objects.add_object(Box::new(Disc::new(
+                1.6,
+                12.0,
+                Arc::new(BlackBodyMapper::new(0.0)),
+                Box::new(ConstantTemperatureComputer::new(6000.0)),
+                1.0,
+            )));
+            Scene::new(
+                IntegrationConfiguration::new(30_000, 2_000.0, 0.001, 1e-11),
+                objects,
+                TextureData { celestial_map: sky },
+                geometry,
+                camera,
+                false,
+                5000.0,
+            )
+        }
+
+        let (r_s, a) = (2.0, 0.9);
+        let (bl, ks) = (KerrBL::new(r_s, a, 1e-4), Kerr::new(r_s, a, 1e-4));
+        let ks_chart = ks.kerr_schild_chart();
+        let position = KerrChart::point_from_cartesian(
+            bl.boyer_lindquist_chart(),
+            &Point::new_cartesian(0.0, -20.0, 3.0, 9.0),
+        );
+        let ks_position = position.chart.transition_point(&position, ks_chart);
+        let n = 9;
+        let bl_scene = scene(
+            &bl,
+            Camera::new(
+                position,
+                bl.get_zamo_velocity_at(&position),
+                0.6,
+                n,
+                n,
+                0.0,
+                -PI,
+                0.0,
+                &bl,
+            )
+            .unwrap(),
+        );
+        let ks_scene = scene(
+            &ks,
+            Camera::new(
+                ks_position,
+                ks.get_zamo_velocity_at(&ks_position),
+                0.6,
+                n,
+                n,
+                0.0,
+                -PI,
+                0.0,
+                &ks,
+            )
+            .unwrap(),
+        );
+
+        let (mut hits, mut inside_isco) = (0, 0);
+        for (row, col) in (0..n).flat_map(|row| (0..n).map(move |col| (row, col))) {
+            let ray = bl_scene.camera.get_ray_for(row, col);
+            let ks_ray = Ray::new(
+                row,
+                col,
+                ks_position,
+                ray.momentum
+                    .at
+                    .chart
+                    .transition_four_vector(&ray.momentum, ks_chart),
+            );
+            let (bl_sample, ks_sample) = (
+                bl_scene.color_of_ray(&ray).unwrap(),
+                ks_scene.color_of_ray(&ks_ray).unwrap(),
+            );
+            assert_eq!(
+                std::mem::discriminant(&bl_sample.ray_class),
+                std::mem::discriminant(&ks_sample.ray_class),
+                "pixel ({row}, {col})"
+            );
+            if matches!(bl_sample.ray_class, RayClass::Hit(_)) {
+                hits += 1;
+                // The hottest pixels: gas deep in the plunging region is redshifted away.
+                if bl_sample.stop_reason
+                    == Some(crate::rendering::integration::integrator::StopReason::HorizonReached)
+                {
+                    inside_isco += 1;
+                }
+            }
+            let (x, y) = (bl_sample.color, ks_sample.color);
+            let difference = (x.x - y.x).abs() + (x.y - y.y).abs() + (x.z - y.z).abs();
+            let scale = x.y.abs() + y.y.abs();
+            assert!(
+                difference <= 2e-4 * scale,
+                "pixel ({row}, {col}): {x:?} vs {y:?}"
+            );
+        }
+        assert!(hits >= 15, "{hits} rays hit the disc");
+        assert!(inside_isco >= 1, "{inside_isco} hits behind which the ray fell in");
     }
 }
