@@ -55,12 +55,27 @@ impl<C: Chart + Copy> Add for &Point<C> {
     }
 }
 
-/// Wrap any angle to the half-open interval [0, Pi)
-fn wrap_theta(theta: f64) -> f64 {
-    theta.rem_euclid(PI)
+/// Fold a polar angle that an integrator carried through a pole back into [0, Pi].
+///
+/// Spherical-type charts stay valid when theta leaves [0, Pi]: the point (theta, phi) is the
+/// same point as (-theta, phi + Pi), and theta is 2 Pi periodic. Returns the folded theta and
+/// the azimuth shift (0 or Pi) that goes with it.
+fn fold_polar_angle(theta: f64) -> (f64, f64) {
+    let theta = theta.rem_euclid(2.0 * PI);
+    if theta > PI {
+        (2.0 * PI - theta, PI)
+    } else {
+        (theta, 0.0)
+    }
 }
 
-/// Wrap any angle to the half-open interval (-Pi/2, Pi/2]
+/// (r, theta, phi) with theta folded into [0, Pi] and phi wrapped accordingly.
+fn normalized_spherical(r: f64, theta: f64, phi: f64) -> Vector3<f64> {
+    let (theta, phi_shift) = fold_polar_angle(theta);
+    Vector3::new(r, theta, wrap_phi(phi + phi_shift))
+}
+
+/// Wrap any angle to the half-open interval [-Pi, Pi)
 fn wrap_phi(phi: f64) -> f64 {
     (phi + PI).rem_euclid(2.0 * PI) - PI
 }
@@ -178,11 +193,7 @@ impl SphericalConvertible for atlases::spherical::SphericalChart {
             let v = cartesian_to_spherical(&spherical_to_cartesian(point));
             return Vector3::new(v[1], v[2], v[3]);
         }
-        Vector3::new(
-            point.vector[1],
-            wrap_theta(point.vector[2]),
-            wrap_phi(point.vector[3]),
-        )
+        normalized_spherical(point.vector[1], point.vector[2], point.vector[3])
     }
 
     fn radial_distance_spatial_part_squared(point: &Point<Self>) -> f64 {
@@ -205,11 +216,9 @@ fn kerr_schild_as_cartesian(
 impl SphericalConvertible for atlases::kerr::KerrChart {
     fn point_as_spherical(point: &Point<Self>) -> Vector3<f64> {
         match point.chart {
-            atlases::kerr::KerrChart::BoyerLindquist(_) => Vector3::new(
-                point.vector[1],
-                wrap_theta(point.vector[2]),
-                wrap_phi(point.vector[3]),
-            ),
+            atlases::kerr::KerrChart::BoyerLindquist(_) => {
+                normalized_spherical(point.vector[1], point.vector[2], point.vector[3])
+            }
             atlases::kerr::KerrChart::KerrSchild(_) => {
                 coordinates::cartesian::CartesianChart::point_as_spherical(
                     &kerr_schild_as_cartesian(point),

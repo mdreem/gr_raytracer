@@ -369,6 +369,10 @@ impl HasChart for KerrBL {
 }
 
 impl Geometry for KerrBL {
+    fn sky_at_infinity(&self) -> bool {
+        true
+    }
+
     fn weak_field_step_scale(&self) -> Option<f64> {
         Some(self.radius.abs().max(self.a.abs()))
     }
@@ -1635,5 +1639,83 @@ mod tests {
         // ẏ[6] = 0, ẏ[7] = 0
         assert_abs_diff_eq!(rhs[6], 0.0, epsilon = 1e-12);
         assert_abs_diff_eq!(rhs[7], 0.0, epsilon = 1e-12);
+    }
+
+    /// Rays with L_z = 0 pass exactly through the spin axis, and theta leaves [0, pi] there.
+    /// A ZAMO camera in the plane y = 0 looking at the hole has them down its centre column.
+    /// Where such a ray ends on the sky, and which way it travels there, must agree with the
+    /// Kerr-Schild solver, which has no axis singularity.
+    #[test]
+    fn rays_through_the_spin_axis_reach_the_same_sky_as_in_kerr_schild() {
+        use crate::geometry::atlases::Atlas;
+        use crate::geometry::spacetimes::kerr::Kerr;
+        use crate::rendering::camera::Camera;
+        use crate::rendering::integration::integrator::{
+            IntegrationConfiguration, Integrator, StopReason,
+        };
+        use std::f64::consts::PI;
+
+        let (r_s, a) = (1.0, 0.499);
+        let bl_geometry = KerrBL::new(r_s, a, 1e-4);
+        let ks_geometry = Kerr::new(r_s, a, 1e-4);
+        let ks = ks_geometry.kerr_schild_chart();
+        let position = KerrChart::point_from_cartesian(
+            bl_geometry.boyer_lindquist_chart(),
+            &Point::new_cartesian(0.0, -10.0, 0.0, -0.5),
+        );
+        let velocity = bl_geometry.get_zamo_velocity_at(&position);
+        let n = 21;
+        let camera = Camera::new(
+            position,
+            velocity,
+            90f64.to_radians(),
+            n,
+            n,
+            0.0,
+            -PI,
+            0.0,
+            &bl_geometry,
+        )
+        .unwrap();
+        let configuration = IntegrationConfiguration::new(20_000, 2000.0, 0.01, 1e-12);
+        let bl_integrator = Integrator::new(&bl_geometry, configuration.clone());
+        let ks_integrator = Integrator::new(&ks_geometry, configuration);
+
+        let (mut escaped, mut past_a_pole) = (0, 0);
+        for row in 0..n {
+            let ray = camera.get_ray_for(row, n / 2);
+            let (bl_path, bl_stop) = bl_integrator.integrate(&ray).unwrap();
+            // Captured rays end at the horizon, not on the sky.
+            if bl_stop != Some(StopReason::CelestialSphereReached) {
+                continue;
+            }
+            let ks_ray = Ray::new(
+                row,
+                n / 2,
+                ray.position.chart.transition_point(&ray.position, ks),
+                ray.momentum
+                    .at
+                    .chart
+                    .transition_four_vector(&ray.momentum, ks),
+            );
+            let (ks_path, ks_stop) = ks_integrator.integrate(&ks_ray).unwrap();
+            assert_eq!(bl_stop, ks_stop, "row {row}");
+            escaped += 1;
+            let (bl_end, ks_end) = (bl_path.steps.last().unwrap(), ks_path.steps.last().unwrap());
+            if !(0.0..=PI).contains(&bl_end.x[2]) && bl_end.x[2].sin() < 0.0 {
+                past_a_pole += 1;
+            }
+            let direction =
+                |p: &FourVector<KerrChart>| p.to_cartesian().get_spatial_vector().normalize();
+            let (bl_direction, ks_direction) = (direction(&bl_end.p), direction(&ks_end.p));
+            assert!(
+                (bl_direction - ks_direction).norm() < 1e-6,
+                "row {row}: {bl_direction:?} vs {ks_direction:?}"
+            );
+            let (bl_sky, ks_sky) = (bl_end.x.get_as_spherical(), ks_end.x.get_as_spherical());
+            assert_abs_diff_eq!(bl_sky[1], ks_sky[1], epsilon = 1e-5);
+        }
+        assert!(escaped >= 10, "{escaped} rays escaped");
+        assert!(past_a_pole >= 3, "{past_a_pole} rays ended past a pole");
     }
 }

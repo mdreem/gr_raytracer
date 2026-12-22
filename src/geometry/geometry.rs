@@ -169,6 +169,14 @@ pub trait Geometry: HasChart + InnerProduct + SupportQuantities + Signature + Sy
     fn integration_chart(&self, position: &Point<Self::Chart>) -> Self::Chart {
         position.chart.best_chart(position)
     }
+    /// Whether the celestial sphere stands for a sky at infinity, as in an asymptotically flat
+    /// spacetime: an escaped ray then samples the sky in the direction it travels, as the star
+    /// catalogue does, not at the point where it crosses the finite sphere that ends the
+    /// integration. The two differ by about (impact parameter) / (sphere radius). `false`
+    /// treats the sphere as a surface at its radius, which is all a curved or closed space has.
+    fn sky_at_infinity(&self) -> bool {
+        false
+    }
     /// Characteristic mass/spin length for independently checked enlarged
     /// integration steps outside 100 times this scale. Zero denotes flat space.
     /// None retains the conservative policy (including quotient geometries).

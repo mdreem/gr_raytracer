@@ -111,6 +111,10 @@ impl HasChart for Schwarzschild {
 }
 
 impl Geometry for Schwarzschild {
+    fn sky_at_infinity(&self) -> bool {
+        true
+    }
+
     fn weak_field_step_scale(&self) -> Option<f64> {
         Some(self.radius.abs())
     }

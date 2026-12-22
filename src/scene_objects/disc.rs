@@ -2,9 +2,9 @@ use crate::geometry::coordinates::chart::GeometryChart;
 use crate::geometry::geometry::Geometry;
 use crate::geometry::point::Point;
 use crate::rendering::error::RaytracerError;
-use crate::rendering::integration::hermite::hermite_coefficients;
 use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
+use crate::rendering::light::redshift::RayFrequencyData;
 use crate::rendering::light::temperature::TemperatureComputer;
 use crate::rendering::texture::{TextureMapHandle, UVCoordinates};
 use crate::scene_objects::hittable::{ColorComputationData, Hittable, Intersection, Segment};
@@ -39,24 +39,18 @@ impl Disc {
         }
     }
 
+    /// The hit at segment parameter `t`, where the ray is at `point` (Cartesian view) in the
+    /// disc's plane, if that lies between the disc's radii.
     fn create_intersection<C: GeometryChart>(
         &self,
         geometry: &dyn Geometry<Chart = C>,
-        center: Vector3<f64>,
-        y_start_spatial: Vector3<f64>,
-        direction: Vector3<f64>,
+        point: Vector3<f64>,
         t: f64,
         chart: C,
     ) -> Option<Intersection<C>> {
-        // In-plane coordinates are interpolated at t; z is pinned to the disc
-        // plane (z = 0). For the linear branch the chord already crosses at
-        // z = 0, but the cubic branch solves z(s) = 0 on the reconstructed
-        // curve while x and y are still taken from the straight chord, so the
-        // chord's z at that t is nonzero and must not leak into the radius,
-        // UV, emitter velocity or distance.
-        let intersection_point = y_start_spatial + t * direction;
-        let intersection_point_p =
-            Point::new_cartesian(0.0, intersection_point[0], intersection_point[1], 0.0);
+        // z is pinned to the disc plane: the root finder leaves a residual of rounding size
+        // that must not leak into the radius, UV, emitter velocity or distance.
+        let intersection_point_p = Point::new_cartesian(0.0, point[0], point[1], 0.0);
         // The disc's inner/outer radius are metric radial coordinates (the
         // convention the ISCO, orbit velocities, and temperature profile use).
         // In Kerr charts the equatorial Cartesian radius obeys
@@ -66,152 +60,86 @@ impl Disc {
         let r = geometry.get_radial_coordinate(&intersection_point_c);
 
         if r >= self.center_disk_inner_radius && r <= self.center_disk_outer_radius {
-            let vector_in_plane = intersection_point - center;
-
-            let phi = vector_in_plane[1].atan2(vector_in_plane[0]); // phi in x-y plane.
+            let phi = point[1].atan2(point[0]); // phi in x-y plane.
             let r_normalized = (r - self.center_disk_inner_radius)
                 / (self.center_disk_outer_radius - self.center_disk_inner_radius);
 
             let u = 0.5 + 0.5 * r_normalized * phi.cos();
             let v = 0.5 + 0.5 * r_normalized * phi.sin();
 
-            return Some(Intersection {
+            Some(Intersection {
                 uv: UVCoordinates { u, v },
                 intersection_point: intersection_point_c,
                 s: t,
-            });
+            })
         } else {
-            return None;
+            None
         }
     }
 }
 
 impl<C: GeometryChart> Hittable<C> for Disc {
+    /// The disc lies in the plane z = 0 of the Cartesian view. The ray between two steps is
+    /// followed along the segment's cubic Hermite curve there, the same curve the integrator's
+    /// dense output uses, so the hit is as accurate as the steps themselves. The straight chord
+    /// between the ends, used before, put the hit radius off by up to 3e-4 M for steps of the
+    /// usual length near a black hole.
     fn intersects(
         &self,
         segment: &Segment<C>,
         geometry: &dyn Geometry<Chart = C>,
     ) -> Option<Intersection<C>> {
-        let (y_start, y_end) = (&segment.start, &segment.end);
-        // z x y
-        let normal = Vector3::new(0.0, 0.0, 1.0);
-        let center = Vector3::new(0.0, 0.0, 0.0);
-        let y_start_spatial = y_start.x.get_spatial_vector_cartesian();
-        let y_end_spatial = y_end.x.get_spatial_vector_cartesian();
-        let direction = y_end_spatial - y_start_spatial;
+        let [c0, c1, c2, c3] = segment.hermite_coefficients_cartesian();
+        let position = |s: f64| c0 + (c1 + (c2 + c3 * s) * s) * s;
+        let height = |s: f64| position(s)[2];
 
-        // Note: most of the following assumes that normal will be in the z direction.
-
-        // Start and end point along the normal direction.
-        let point_start = (center - y_start_spatial).dot(&normal);
-        let point_end = direction.dot(&normal);
-
-        // The segment crosses the plane.
-        let z0 = y_start_spatial[2];
-        let z1 = y_end_spatial[2];
-        if z0.signum() != z1.signum() {
-            // Opposite z signs mean z0 != z1, so point_end = z1 - z0 is never
-            // zero here; the parallel-chord division-by-zero cannot occur.
-            let t = point_start / point_end; // plane intersection parameter.
-
-            if !(0.0..=1.0).contains(&t) {
-                return None;
-            }
-
-            let chart = y_start.x.chart;
-            return self.create_intersection(
-                geometry,
-                center,
-                y_start_spatial,
-                direction,
-                t,
-                chart,
-            );
-        }
-
-        // Same-sign endpoints: the straight chord never crosses the plane, but
-        // the true geodesic may dip through it and back within this single step.
-        // Reconstruct z(s) as a cubic Hermite from the endpoint heights and
-        // z-velocities and look for a hidden crossing.
-        //
-        // Note: in practice this branch is effectively inert for the black-hole
-        // scenes (e.g. Kerr). The adaptive integrator slows for curvature near
-        // the equatorial plane, so its steps are too small to straddle a
-        // dip-and-back; every real crossing shows up as an endpoint sign change
-        // handled by the linear branch above. Instrumenting a full vantage
-        // render produced zero hits here.
-        // The reconstruction is kept because it is correct and cheap and would
-        // catch a genuine in-step double crossing if a camera ever produced one.
-        // The Hermite slopes are dz/ds with s running over the step's own
-        // integration parameter (Step::t). The Cartesian z of p is dz/d(affine
-        // lambda); on charts whose Step::t is not the affine parameter this
-        // needs rescaling by d(affine)/d(Step::t). KerrBL integrates in Mino
-        // time, where d(affine) = Sigma d(Mino), so its slopes carry a factor
-        // of Sigma = r^2 + a^2 cos^2(theta); the affine-parametrised charts
-        // (Kerr/KS, Schwarzschild) use 1.
-        let d_lambda = y_end.t - y_start.t;
-        let p0 = y_start_spatial[2];
-        let p1 = y_end_spatial[2];
-        let m0 = y_start.p.to_cartesian().vector[3]
-            * geometry.step_parameter_scale(&y_start.x)
-            * d_lambda;
-        let m1 =
-            y_end.p.to_cartesian().vector[3] * geometry.step_parameter_scale(&y_end.x) * d_lambda;
-
-        // p(t) = (2 t^3 - 3 t^2 + 1) p0 + (t^3 - 2 t^2 + t) m0 + (-2 t^3 + 3 t^2) p1 + (t^3 - t^2) m1
-        //      = p0 + m0 t + (-2 m0 - m1 - 3 p0 + 3 p1) t^2 + (m0 + m1 + 2 p0 - 2 p1) t^3
-        // p'(t) = (6 t^2 - 6 t) p0 + (3 t^2 - 4 t + 1) m0 + (-6 t^2 + 6 t) p1 + (3 t^2 - 2 t) m1
-        //       = m0 + (-4 m0 - 2 m1 - 6 p0 + 6 p1) t + (3 m0 + 3 m1 + 6 p0 - 6 p1) t^2
-
-        let [c0, c1, c2, c3] = hermite_coefficients(p0, p1, m0, m1);
-
-        let a = 3.0 * c3;
-        let b = 2.0 * c2;
-        let c = c1;
+        // z(s) is monotonic between its turning points, the roots of z'(s): split [0, 1] there
+        // and look for a sign change in each part. That also finds a ray that dips through the
+        // plane and back within one step, where both ends are on the same side.
+        let a = 3.0 * c3[2];
+        let b = 2.0 * c2[2];
+        let c = c1[2];
         let discriminant = b * b - 4.0 * a * c;
-
-        // If the discriminant is negative, there are no real roots, and thus no intersection with the plane.
-        // We already checked that the segment does not cross the plane.
-        if discriminant < 0.0 {
-            return None;
-        }
-        // Safe way to compute the roots of a quadratic equation. This will not blow up all values
-        // if a is very small. See https://people.csail.mit.edu/bkph/articles/Quadratics.pdf
-        let q = -0.5 * (b + discriminant.sqrt().copysign(b));
-        let int_p1 = q / a;
-        let int_p2 = c / q;
 
         // The interval's ends and up to two turning points, without a heap allocation per step.
         let mut points = [0.0, 1.0, 0.0, 0.0];
         let mut count = 2;
-        for tp in [int_p1, int_p2] {
-            if tp.is_finite() && tp > 0.0 && tp < 1.0 {
-                points[count] = tp;
-                count += 1;
+        if discriminant >= 0.0 {
+            // Safe way to compute the roots of a quadratic equation. This will not blow up all
+            // values if a is very small. See https://people.csail.mit.edu/bkph/articles/Quadratics.pdf
+            let q = -0.5 * (b + discriminant.sqrt().copysign(b));
+            for tp in [q / a, c / q] {
+                if tp.is_finite() && tp > 0.0 && tp < 1.0 {
+                    points[count] = tp;
+                    count += 1;
+                }
             }
         }
         let points = &mut points[..count];
         points.sort_unstable_by(f64::total_cmp);
 
+        let chart = segment.chart();
         for window in points.windows(2) {
-            let p1 = window[0];
-            let p2 = window[1];
-
-            let f = |s: f64| c0 + c1 * s + c2 * s * s + c3 * s * s * s;
-            let mut conv = SimpleConvergency {
-                eps: 1e-12,
-                max_iter: 100,
+            let (p1, p2) = (window[0], window[1]);
+            let (z1, z2) = (height(p1), height(p2));
+            let t = if z1 == 0.0 {
+                p1
+            } else if z2 == 0.0 {
+                p2
+            } else if z1.signum() != z2.signum() {
+                let mut conv = SimpleConvergency {
+                    eps: 1e-14,
+                    max_iter: 100,
+                };
+                match find_root_brent(p1, p2, &height, &mut conv) {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                }
+            } else {
+                continue;
             };
-            let root = find_root_brent(p1, p2, &f, &mut conv);
-            let t = match root {
-                Ok(t) => t,
-                Err(_) => continue,
-            };
 
-            let chart = y_start.x.chart;
-            let intersection =
-                self.create_intersection(geometry, center, y_start_spatial, direction, t, chart);
-
+            let intersection = self.create_intersection(geometry, position(t), t, chart);
             if intersection.is_some() {
                 return intersection;
             }
@@ -245,6 +173,26 @@ impl<C: GeometryChart> Hittable<C> for Disc {
         let velocity = geometry.get_circular_orbit_velocity_at(&position)?;
         let momentum = step.p;
         Ok(geometry.inner_product(&position, &velocity, &momentum))
+    }
+
+    /// The gas moves along u = u^t d_t + u^phi d_phi, a combination of the two Killing vectors,
+    /// so its energy follows from the ray's conserved p_t and p_phi without the momentum at the
+    /// hit. Interpolating that momentum linearly between the steps cost up to 7.5e-5 of the
+    /// redshift. In a quotient space p_phi is not conserved across the walls, so the momentum at
+    /// the hit is used there.
+    fn energy_of_emitter_from_constants(
+        &self,
+        geometry: &dyn Geometry<Chart = C>,
+        point: &Point<C>,
+        frequency: &RayFrequencyData,
+    ) -> Result<Option<f64>, RaytracerError> {
+        if geometry.quotient().is_some() {
+            return Ok(None);
+        }
+        let orbit = geometry.circular_orbit_killing_coefficients(point)?;
+        Ok(Some(
+            orbit.u_t * frequency.p_t + orbit.u_phi * frequency.p_phi,
+        ))
     }
 
     fn temperature_of_emitter(
@@ -459,5 +407,103 @@ mod tests {
         let disc = create_disc(3.0, 8.0);
         let segment = dip_steps(1.0, 0.1, 0.1, -1.0, 1.0);
         assert!(disc.intersects(&segment, &geometry).is_none());
+    }
+
+    /// A null ray in Schwarzschild (r_s = 2) that swings around the hole and through the disc.
+    fn lensed_ray()
+    -> crate::rendering::ray::Ray<crate::geometry::atlases::spherical::SphericalChart> {
+        let (r, theta) = (30.0, std::f64::consts::FRAC_PI_2 - 0.3);
+        let position = Point::new_spherical(0.0, r, theta, 0.0);
+        let (p_r, p_theta, p_phi): (f64, f64, f64) = (-1.0, 0.004, 0.006);
+        let f = 1.0 - 2.0 / r;
+        let spatial = p_r * p_r / f + r * r * (p_theta * p_theta + (theta.sin() * p_phi).powi(2));
+        let p_t = (spatial / f).sqrt();
+        crate::rendering::ray::Ray::new(
+            0,
+            0,
+            position,
+            FourVector::new(p_t, p_r, p_theta, p_phi, position),
+        )
+    }
+
+    /// The radii at which `lensed_ray`, traced to tolerance `epsilon`, hits the disc, and the
+    /// longest step that held a hit.
+    fn disc_hit_radii(epsilon: f64) -> (Vec<f64>, f64) {
+        use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
+        use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
+        let geometry = Schwarzschild::new(2.0, 1e-4);
+        let disc = create_disc(2.5, 25.0);
+        let integrator = Integrator::new(
+            &geometry,
+            IntegrationConfiguration::new(20_000, 60.0, 0.01, epsilon),
+        );
+        let (path, _) = integrator.integrate(&lensed_ray()).unwrap();
+        let (mut radii, mut longest) = (Vec::new(), 0.0f64);
+        for window in path.steps.windows(2) {
+            if window[0].x.chart != window[1].x.chart {
+                continue;
+            }
+            let segment = Segment::new(&window[0], &window[1], &geometry);
+            if let Some(hit) = disc.intersects(&segment, &geometry) {
+                radii.push(geometry.get_radial_coordinate(&hit.intersection_point));
+                let chord = window[1].x.get_spatial_vector_cartesian()
+                    - window[0].x.get_spatial_vector_cartesian();
+                longest = longest.max(chord.norm());
+            }
+        }
+        (radii, longest)
+    }
+
+    /// The hit follows the ray's Hermite curve between two steps, so where a ray meets the disc
+    /// does not depend on where its steps happen to fall. The straight chord was off by 1e-4 and
+    /// more for steps of this length.
+    #[test]
+    fn the_hit_radius_does_not_depend_on_the_step_length() {
+        let (coarse, longest) = disc_hit_radii(1e-9);
+        let (fine, _) = disc_hit_radii(1e-13);
+        assert!(longest > 0.1, "longest step with a hit: {longest}");
+        assert!(coarse.len() >= 2, "{coarse:?}");
+        assert_eq!(coarse.len(), fine.len(), "{coarse:?} vs {fine:?}");
+        for (coarse, fine) in coarse.iter().zip(&fine) {
+            assert!((coarse - fine).abs() < 2e-6, "{coarse} vs {fine}");
+        }
+    }
+
+    /// The emitter's energy from the conserved p_t and p_phi is the inner product of the gas's
+    /// velocity with the momentum, wherever along the ray it is taken.
+    #[test]
+    fn the_energy_from_constants_is_the_inner_product_with_the_orbit_velocity() {
+        use crate::geometry::geometry::SupportQuantities;
+        use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
+        use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
+        use crate::rendering::light::redshift::RedshiftComputer;
+        let geometry = Schwarzschild::new(2.0, 1e-4);
+        let disc = create_disc(2.5, 25.0);
+        let ray = lensed_ray();
+        let observer = geometry.get_stationary_velocity_at(&ray.position);
+        let frequency = RedshiftComputer::new(&geometry).get_ray_frequency_data(&ray, &observer);
+        let integrator = Integrator::new(
+            &geometry,
+            IntegrationConfiguration::new(20_000, 60.0, 0.01, 1e-12),
+        );
+        let (path, _) = integrator.integrate(&ray).unwrap();
+        let mut checked = 0;
+        for step in &path.steps {
+            let r = geometry.get_radial_coordinate(&step.x);
+            if !(6.5..25.0).contains(&r) {
+                continue;
+            }
+            let from_constants =
+                Hittable::energy_of_emitter_from_constants(&disc, &geometry, &step.x, &frequency)
+                    .unwrap()
+                    .unwrap();
+            let from_momentum = Hittable::energy_of_emitter(&disc, &geometry, step).unwrap();
+            assert!(
+                (from_constants - from_momentum).abs() < 1e-9 * from_momentum.abs(),
+                "{from_constants} vs {from_momentum} at r = {r}"
+            );
+            checked += 1;
+        }
+        assert!(checked > 10);
     }
 }
