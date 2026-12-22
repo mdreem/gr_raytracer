@@ -152,56 +152,51 @@ impl OdeFunction<Const<8>> for KerrSolver {
     }
 }
 
-impl KerrSolver {
-    /// Derivative of the contravariant metric with respect to the coordinate at `index`.
-    fn d_matrix_contravariant(
-        &self,
-        index: usize,
-        x: f64,
-        y: f64,
-        z: f64,
-        contravariant_metric: &Matrix4<f64>,
-    ) -> Matrix4<f64> {
-        let d_contra = self.d_matrix_covariant(index, x, y, z);
-        -(contravariant_metric * d_contra * contravariant_metric)
+/// Exact -dH/dx^i for H = 1/2 g^{mu nu} p_mu p_nu in Kerr-Schild coordinates: the rate of
+/// change of the covariant momentum (p_x, p_y, p_z) along a geodesic.
+///
+/// With g^{mu nu} = eta^{mu nu} - f k^mu k^nu the Hamiltonian is
+/// H = 1/2 eta^{mu nu} p_mu p_nu - 1/2 f (k.p)^2, k.p = k^mu p_mu = -p_t + k_x p_x + k_y p_y + k_z p_z,
+/// so -dH/dx^i = 1/2 (d_i f) (k.p)^2 + f (k.p) (d_i k_j) p_j. Both f and k depend on position
+/// through the Boyer-Lindquist radius r(x, y, z), the root of r^4 - (rho^2 - a^2) r^2 - a^2 z^2 = 0,
+/// whose gradient follows by implicit differentiation.
+///
+/// This replaces central differences of the metric, whose noise of about 1e-10 sat above the
+/// integrator's default tolerance and showed as a drift of L_z.
+fn momentum_rate(radius: f64, a: f64, x: f64, y: f64, z: f64, p: &Vector4<f64>) -> [f64; 3] {
+    let r_sqr = compute_r_sqr(a, x, y, z);
+    let r = r_sqr.sqrt();
+    let a_sqr = a * a;
+    // D = r^4 + a^2 z^2 and S = r^2 + a^2.
+    let d = r_sqr * r_sqr + a_sqr * z * z;
+    let s = r_sqr + a_sqr;
+
+    let f = radius * r * r_sqr / d;
+    let k_x = (r * x + a * y) / s;
+    let k_y = (r * y - a * x) / s;
+    let k_z = z / r;
+    let k_dot_p = -p[0] + k_x * p[1] + k_y * p[2] + k_z * p[3];
+
+    // Gradient of r.
+    let grad_r = [r * r_sqr * x / d, r * r_sqr * y / d, r * s * z / d];
+    // f = radius r^3 / D as a function of (r, z).
+    let df_dr = radius * r_sqr * (3.0 * a_sqr * z * z - r_sqr * r_sqr) / (d * d);
+    let df_dz = -2.0 * radius * r * r_sqr * a_sqr * z / (d * d);
+    // k_j p_j as a function of (r, x, y, z): its partial derivatives at fixed r, and by r.
+    let dkp_dr = ((x - 2.0 * r * k_x) * p[1] + (y - 2.0 * r * k_y) * p[2]) / s - z / r_sqr * p[3];
+    let dkp_explicit = [
+        (r * p[1] - a * p[2]) / s,
+        (a * p[1] + r * p[2]) / s,
+        p[3] / r,
+    ];
+
+    let mut rate = [0.0; 3];
+    for i in 0..3 {
+        let df = df_dr * grad_r[i] + if i == 2 { df_dz } else { 0.0 };
+        let dkp = dkp_dr * grad_r[i] + dkp_explicit[i];
+        rate[i] = 0.5 * df * k_dot_p * k_dot_p + f * k_dot_p * dkp;
     }
-
-    /// Numerical derivative of the covariant metric with respect to the coordinate at `index`.
-    fn d_matrix_covariant(&self, index: usize, x: f64, y: f64, z: f64) -> Matrix4<f64> {
-        if index == 0 {
-            return Matrix4::zeros();
-        }
-        // Central differences on f64: total error ~ h^2*|g'''|/6 + eps*|g|/h
-        // is minimized near relative h ~ cbrt(eps) ~ 6e-6. The previous
-        // 1e-10 sat far on the roundoff side, injecting ~1e-6 noise into
-        // every Christoffel symbol, at the integrator's tolerance level.
-        let base = 1e-6;
-        // Floor the step at the metric's own length scale (r_s), not an
-        // absolute coordinate value, so scenes with tiny or huge radii get a
-        // stencil proportionate to the geometry. r_s = 0 (flat-space limit,
-        // used in tests) has no length scale; fall back to 1.0 so the step
-        // never collapses to zero at coordinate zeros.
-        let len_scale = if self.radius > 0.0 { self.radius } else { 1.0 };
-        let h = base
-            * match index {
-                1 => x.abs().max(len_scale),
-                2 => y.abs().max(len_scale),
-                3 => z.abs().max(len_scale),
-                _ => len_scale,
-            };
-
-        let (dx, dy, dz) = match index {
-            1 => (h, 0.0, 0.0),
-            2 => (0.0, h, 0.0),
-            3 => (0.0, 0.0, h),
-            _ => (0.0, 0.0, 0.0),
-        };
-
-        let m_plus = metric(self.radius, self.a, x + dx, y + dy, z + dz);
-        let m_minus = metric(self.radius, self.a, x - dx, y - dy, z - dz);
-
-        (m_plus - m_minus) / (2.0 * h)
-    }
+    rate
 }
 
 impl GeodesicSolver for KerrSolver {
@@ -230,7 +225,7 @@ impl GeodesicSolver for KerrSolver {
 
         trace!("y_state = {:?}", y_state);
 
-        let p = OVector::<f64, Const<4>>::from_column_slice(&[p_t, p_x, p_y, p_z]);
+        let p = Vector4::new(p_t, p_x, p_y, p_z);
 
         let contravariant_metric = metric_contravariant(self.radius, self.a, x, y, z);
         trace!("contravariant_metric = {:?}", contravariant_metric);
@@ -244,18 +239,9 @@ impl GeodesicSolver for KerrSolver {
         let dy = xdot[2];
         let dz = xdot[3];
 
-        // Compute accelerations.
-        let d_gcontra_dx = self.d_matrix_contravariant(1, x, y, z, &contravariant_metric);
-        let d_gcontra_dy = self.d_matrix_contravariant(2, x, y, z, &contravariant_metric);
-        let d_gcontra_dz = self.d_matrix_contravariant(3, x, y, z, &contravariant_metric);
-
+        // Compute accelerations. p_t is conserved: the metric does not depend on t.
         let a_t = 0.0;
-        let a_x = -0.5 * (p.transpose() * d_gcontra_dx * p)[(0, 0)];
-        let a_y = -0.5 * (p.transpose() * d_gcontra_dy * p)[(0, 0)];
-        let a_z = -0.5 * (p.transpose() * d_gcontra_dz * p)[(0, 0)];
-
-        let hamiltonian = 0.5 * (p.transpose() * contravariant_metric * p)[(0, 0)];
-        trace!("Hamiltonian H = {}", hamiltonian);
+        let [a_x, a_y, a_z] = momentum_rate(self.radius, self.a, x, y, z, &p);
 
         EquationOfMotionState::from_column_slice(&[dt, dx, dy, dz, a_t, a_x, a_y, a_z])
     }
@@ -318,6 +304,10 @@ impl HasChart for Kerr {
 }
 
 impl Geometry for Kerr {
+    fn sky_at_infinity(&self) -> bool {
+        true
+    }
+
     fn weak_field_step_scale(&self) -> Option<f64> {
         Some(self.radius.abs().max(self.a.abs()))
     }
@@ -1098,5 +1088,90 @@ mod tests {
                 "integrator stop mismatch for spinning Kerr interior ({label})"
             );
         }
+    }
+
+    /// The exact momentum rate against central differences of the Hamiltonian, also inside the
+    /// horizon, close to the axis and for both spin signs.
+    #[test]
+    fn momentum_rate_matches_differences_of_the_hamiltonian() {
+        use super::momentum_rate;
+        let hamiltonian = |radius: f64, a: f64, x: f64, y: f64, z: f64, p: &Vector4<f64>| {
+            0.5 * (p.transpose() * metric_contravariant(radius, a, x, y, z) * p)[(0, 0)]
+        };
+        let p = Vector4::new(-1.3, 0.4, -0.7, 0.9);
+        for (radius, a) in [(1.0, 0.499), (2.0, -0.94), (1.0, 0.0), (1.0, 0.7)] {
+            for (x, y, z) in [
+                (5.0, -3.0, 2.0),
+                (0.3, 0.2, 0.9),
+                (1e-3, -2e-3, 4.0),
+                (-12.0, 7.0, -1e-3),
+                (0.5, 0.1, -0.4),
+            ] {
+                let rate = momentum_rate(radius, a, x, y, z, &p);
+                let h = 1e-5;
+                let numeric = [
+                    (hamiltonian(radius, a, x + h, y, z, &p)
+                        - hamiltonian(radius, a, x - h, y, z, &p))
+                        / (2.0 * h),
+                    (hamiltonian(radius, a, x, y + h, z, &p)
+                        - hamiltonian(radius, a, x, y - h, z, &p))
+                        / (2.0 * h),
+                    (hamiltonian(radius, a, x, y, z + h, &p)
+                        - hamiltonian(radius, a, x, y, z - h, &p))
+                        / (2.0 * h),
+                ];
+                for i in 0..3 {
+                    let scale = rate[i].abs().max(1.0);
+                    assert!(
+                        (rate[i] + numeric[i]).abs() < 1e-7 * scale,
+                        "a = {a} at ({x}, {y}, {z}), component {i}: {} vs {}",
+                        rate[i],
+                        -numeric[i]
+                    );
+                }
+            }
+        }
+    }
+
+    /// With exact derivatives the axial angular momentum is conserved to the integrator's
+    /// tolerance along a ray that winds around the hole, not just to 1e-10.
+    #[test]
+    fn angular_momentum_is_conserved_to_the_tolerance() {
+        use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
+        use crate::rendering::ray::Ray;
+        let geometry = Kerr::new(2.0, 0.94, 1e-5);
+        let position = ks(&geometry, 0.0, 20.0, 0.0, 3.0);
+        // Aimed just outside the photon shell.
+        let spatial = Vector4::new(0.0, -1.0, 0.262, -0.1);
+        let g = metric(geometry.radius, geometry.a, 20.0, 0.0, 3.0);
+        // Null: g_tt (p^t)^2 + 2 g_ti p^t v^i + g_ij v^i v^j = 0, the future-directed root.
+        let (g_tt, g_tv, g_vv) = (
+            g[(0, 0)],
+            (g * spatial)[0],
+            (spatial.transpose() * g * spatial)[(0, 0)],
+        );
+        let p_t = (-g_tv - (g_tv * g_tv - g_tt * g_vv).sqrt()) / g_tt;
+        let momentum = FourVector::new(p_t, spatial[1], spatial[2], spatial[3], position);
+        let l_z = |x: &Point<KerrChart>, p: &FourVector<KerrChart>| {
+            geometry.inner_product(x, &geometry.axial_killing_vector(x), p)
+        };
+        let integrator = Integrator::new(
+            &geometry,
+            IntegrationConfiguration::new(20_000, 100.0, 0.01, 1e-13),
+        );
+        let (path, _) = integrator
+            .integrate(&Ray::new(0, 0, position, momentum))
+            .unwrap();
+        let start = l_z(&position, &momentum);
+        let drift = path
+            .steps
+            .iter()
+            .map(|step| (l_z(&step.x, &step.p) - start).abs())
+            .fold(0.0, f64::max);
+        assert!(path.steps.len() > 50);
+        assert!(
+            drift < 1e-11 * start.abs().max(1.0),
+            "L_z drifts by {drift:e}"
+        );
     }
 }

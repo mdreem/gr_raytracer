@@ -208,7 +208,10 @@ impl Atlas for KerrChart {
             (from, to) if from == to => vector.vector,
             (KerrChart::BoyerLindquist(d), KerrChart::KerrSchild(_)) => {
                 let (r, theta) = (vector.at[1], vector.at[2]);
-                let phi_ks = (at[2] * r - d.a * at[1]).atan2(at[1] * r + d.a * at[2]);
+                // The Kerr-Schild azimuth straight from the twist, not recovered from x and y
+                // with atan2: that is off by pi wherever sin(theta) < 0, which happens once a
+                // ray has passed through a pole, and it flips the x and y components.
+                let phi_ks = vector.at[3] + d.a * twist_integrals(r, d.a, d.r_s).0;
                 jacobian_bl_to_cartesian(d.r_s, d.a, r, theta, phi_ks) * vector.vector
             }
             (KerrChart::KerrSchild(d), KerrChart::BoyerLindquist(_)) => {
@@ -360,5 +363,39 @@ mod tests {
         let near_horizon = Point::new(0.0, 1.5, 1.2, 0.3, bl(a));
         let near_horizon_ks = near_horizon.chart.transition_point(&near_horizon, ks(a));
         assert_eq!(near_horizon_ks.chart.best_chart(&near_horizon_ks), ks(a));
+    }
+
+    /// A ray that has passed through a pole carries theta outside [0, pi]. (theta, phi) with
+    /// components (v^r, v^theta, v^phi) is then the same point and vector as (-theta, phi + pi)
+    /// with (v^r, -v^theta, v^phi), and both must map to the same Kerr-Schild point and vector.
+    #[test]
+    fn four_vectors_past_a_pole_transition_like_their_folded_twin() {
+        use crate::geometry::coordinates::conversion::SphericalConvertible;
+        for a in SPINS {
+            for (r, theta, phi) in [(8.0, -0.4, 0.7), (40.0, -3.088, -1.3), (5.0, 3.9, 2.9)] {
+                let past_pole = Point::new(1.5, r, theta, phi, bl(a));
+                let folded = Point::new(1.5, r, -theta, phi + PI, bl(a));
+                let v = FourVector::new(1.1, -0.4, 0.03, 0.02, past_pole);
+                let w = FourVector::new(1.1, -0.4, -0.03, 0.02, folded);
+                let v_ks = past_pole.chart.transition_four_vector(&v, ks(a));
+                let w_ks = folded.chart.transition_four_vector(&w, ks(a));
+                assert_abs_diff_eq!(v_ks.at.vector, w_ks.at.vector, epsilon = 1e-12);
+                assert_abs_diff_eq!(v_ks.vector, w_ks.vector, epsilon = 1e-12);
+
+                // The view on the sphere folds theta into [0, pi] and turns phi by pi with it.
+                let (seen, twin) = (
+                    KerrChart::point_as_spherical(&past_pole),
+                    KerrChart::point_as_spherical(&folded),
+                );
+                assert!((0.0..=PI).contains(&seen[1]));
+                assert_abs_diff_eq!(seen[1], twin[1], epsilon = 1e-12);
+                assert_abs_diff_eq!(
+                    (seen[2] - twin[2]).sin().abs() + 1.0 - (seen[2] - twin[2]).cos(),
+                    0.0,
+                    epsilon = 1e-12
+                );
+                assert_abs_diff_eq!(seen[1].cos(), theta.cos(), epsilon = 1e-12);
+            }
+        }
     }
 }

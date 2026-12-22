@@ -372,15 +372,29 @@ impl<'a, G: Geometry> Scene<'a, G> {
     }
 
     fn get_uv_coordinates(&self, step_far: &Step<G::Chart>) -> UVCoordinates {
-        let point_on_celestial_sphere = step_far.x.get_as_spherical();
-
-        let theta = point_on_celestial_sphere[1];
-        let phi = point_on_celestial_sphere[2];
+        let (theta, phi) = sky_angles(self.geometry, step_far);
 
         let u = (PI + phi) / (2.0 * PI);
         let v = theta / PI;
         UVCoordinates { u: 1.0 - u, v }
     }
+}
+
+/// Colatitude and azimuth at which an escaped ray samples the celestial sphere: the direction it
+/// travels where the sky is at infinity (see `Geometry::sky_at_infinity`), else the point where
+/// it crossed the sphere.
+fn sky_angles<G: Geometry>(geometry: &G, step_far: &Step<G::Chart>) -> (f64, f64) {
+    if geometry.sky_at_infinity() {
+        let direction = step_far.p.to_cartesian().get_spatial_vector().normalize();
+        if direction.iter().all(|c| c.is_finite()) {
+            return (
+                direction[2].clamp(-1.0, 1.0).acos(),
+                direction[1].atan2(direction[0]),
+            );
+        }
+    }
+    let point_on_celestial_sphere = step_far.x.get_as_spherical();
+    (point_on_celestial_sphere[1], point_on_celestial_sphere[2])
 }
 
 #[cfg(test)]
@@ -929,5 +943,76 @@ mod tests {
             Some(crate::rendering::integration::integrator::StopReason::HorizonReached)
         );
         assert_eq!(bh_sample.ray_class, RayClass::Hit(None));
+    }
+
+    /// Where the sky is at infinity, an escaped ray samples it in the direction it travels. That
+    /// is within (impact parameter) / (sphere radius) of the point where it crosses the sphere,
+    /// but does not move with the sphere's radius, while that point does. Flat space keeps the
+    /// point on the sphere.
+    #[test]
+    fn the_sky_is_sampled_in_the_escape_direction_where_it_is_at_infinity() {
+        use crate::geometry::geometry::SupportQuantities;
+        use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
+        use crate::rendering::scene::sky_angles;
+
+        let space = Schwarzschild::new(2.0, 1e-4);
+        let position = cartesian_to_spherical(&Point::new_cartesian(0.0, 30.0, 0.0, 4.0));
+        let velocity = space.get_stationary_velocity_at(&position);
+        let camera = Camera::new(
+            position,
+            velocity,
+            PI / 2.0,
+            11,
+            11,
+            0.0,
+            PI / 2.0,
+            0.3,
+            &space,
+        )
+        .unwrap();
+        let ray = camera.get_ray_for(1, 2);
+        let unit = |(theta, phi): (f64, f64)| {
+            nalgebra::Vector3::new(
+                theta.sin() * phi.cos(),
+                theta.sin() * phi.sin(),
+                theta.cos(),
+            )
+        };
+        let end_at = |radius: f64| {
+            let integrator = Integrator::new(
+                &space,
+                IntegrationConfiguration::new(20_000, radius, 0.01, 1e-12),
+            );
+            let (path, _) = integrator.integrate(&ray).unwrap();
+            path.steps.last().unwrap().clone()
+        };
+        let (near, far) = (end_at(2_000.0), end_at(200_000.0));
+        let (sky_near, sky_far) = (
+            unit(sky_angles(&space, &near)),
+            unit(sky_angles(&space, &far)),
+        );
+        let point = |step: &crate::rendering::integration::integrator::Step<_>| {
+            let spherical = step.x.get_as_spherical();
+            unit((spherical[1], spherical[2]))
+        };
+        // The direction has converged at the nearer sphere; the crossing point has not.
+        assert!((sky_near - sky_far).norm() < 1e-5);
+        assert!((point(&near) - point(&far)).norm() > 1e-3);
+        // Far out the two agree.
+        assert!((sky_far - point(&far)).norm() < 1e-3);
+
+        let flat = EuclideanSpace::new();
+        let x = Point::new_cartesian(0.0, 3.0, 4.0, 12.0);
+        let step = crate::rendering::integration::integrator::Step {
+            x,
+            p: FourVector::new(1.0, 1.0, 0.0, 0.0, x),
+            t: 0.0,
+            step: 0,
+            walls: crate::geometry::quotient::Walls::NONE,
+        };
+        let (theta, phi) = sky_angles(&flat, &step);
+        assert!(
+            (unit((theta, phi)) - nalgebra::Vector3::new(3.0, 4.0, 12.0) / 13.0).norm() < 1e-12
+        );
     }
 }

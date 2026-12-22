@@ -10,7 +10,7 @@ use crate::rendering::integration::integrator::Step;
 use crate::rendering::light::radiance::Radiance;
 use crate::rendering::light::redshift::RayFrequencyData;
 use crate::rendering::texture::{TemperatureData, UVCoordinates};
-use nalgebra::Vector4;
+use nalgebra::{Vector3, Vector4};
 
 pub struct Intersection<C: Chart> {
     pub uv: UVCoordinates,
@@ -97,6 +97,20 @@ impl<C: GeometryChart> Segment<C> {
         let (m0, m1) = (h * self.velocity_start.vector, h * self.velocity_end.vector);
         hermite_coefficients(q0, q1, m0, m1)
     }
+
+    /// Coefficients of the Hermite curve of the spatial position in the Cartesian view, for
+    /// objects defined there. Fourth order in the step size like the curve in the chart's own
+    /// coordinates, where the straight chord between the ends is second order.
+    pub fn hermite_coefficients_cartesian(&self) -> [Vector3<f64>; 4] {
+        let h = self.end.t - self.start.t;
+        let velocity = |v: &FourVector<C>| h * v.to_cartesian().get_spatial_vector();
+        hermite_coefficients(
+            self.start.x.get_spatial_vector_cartesian(),
+            self.end.x.get_spatial_vector_cartesian(),
+            velocity(&self.velocity_start),
+            velocity(&self.velocity_end),
+        )
+    }
 }
 
 pub struct ColorComputationData<'a, C: Chart + CartesianConvertible> {
@@ -138,6 +152,18 @@ pub trait Hittable<C: GeometryChart>: Sync {
         geometry: &dyn Geometry<Chart = C>,
         step: &Step<C>,
     ) -> Result<f64, RaytracerError>;
+    /// The emitter's energy from the ray's conserved quantities instead of the momentum at the
+    /// hit, for emitters that move along the geometry's Killing directions, such as gas on
+    /// circular orbits: g(u, p) = u^t p_t + u^phi p_phi, exact wherever the ray is. `None` (the
+    /// default) falls back to `energy_of_emitter` with the momentum interpolated to the hit.
+    fn energy_of_emitter_from_constants(
+        &self,
+        _geometry: &dyn Geometry<Chart = C>,
+        _point: &Point<C>,
+        _frequency: &RayFrequencyData,
+    ) -> Result<Option<f64>, RaytracerError> {
+        Ok(None)
+    }
     fn temperature_of_emitter(
         &self,
         point: &Point<C>,

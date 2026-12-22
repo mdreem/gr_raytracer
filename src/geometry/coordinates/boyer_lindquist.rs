@@ -25,6 +25,7 @@ pub struct BoyerLindquistData {
 impl BoyerLindquistData {
     /// sin theta of a point given in BL coordinates (t, r, theta, phi).
     pub fn sin_theta(&self, v: &Vector4<f64>) -> f64 {
-        v[2].sin()
+        // Magnitude: theta leaves [0, pi] once a ray has passed through a pole.
+        v[2].sin().abs()
     }
 }

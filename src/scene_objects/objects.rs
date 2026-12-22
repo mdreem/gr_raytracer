@@ -224,7 +224,14 @@ impl<'a, G: Geometry> Objects<'a, G> {
                 intersection_point,
                 intersection_data.s,
             );
-            let emitter_energy = hittable.energy_of_emitter(self.geometry, &intersection_step)?;
+            let emitter_energy = match hittable.energy_of_emitter_from_constants(
+                self.geometry,
+                &intersection_point,
+                frequency,
+            )? {
+                Some(energy) => energy,
+                None => hittable.energy_of_emitter(self.geometry, &intersection_step)?,
+            };
             let redshift = redshift_computer
                 .compute_redshift_from_energies(emitter_energy, frequency.observer_energy);
             let temperature =
@@ -502,7 +509,12 @@ mod tests {
         objects.add_object(panels(&[7.0], 255));
         objects.add_object(panels(&[5.0, 3.0], 128));
         objects.add_object(panels(&[8.0], 255));
-        let (start, end) = chord(CartesianChart::Cartesian, [0.1, 0.2, 0.0], [0.1, 0.2, 10.0]);
+        let (start, end) = chord(
+            &geometry,
+            CartesianChart::Cartesian,
+            [0.1, 0.2, 0.0],
+            [0.1, 0.2, 10.0],
+        );
         let hits = objects
             .intersections(&start, &end, &unit_frequency(), &[])
             .unwrap();
@@ -519,8 +531,11 @@ mod tests {
         assert_eq!(nearest, hits[0].0);
     }
 
-    /// A straight step between two points of the Cartesian view, expressed in `chart`.
+    /// A step between two points of the Cartesian view, expressed in `chart` and straight in its
+    /// coordinates: both ends' velocities by the step parameter are the coordinate difference,
+    /// so the segment's Hermite curve in the chart is that straight line.
     fn chord<C: crate::geometry::coordinates::chart::GeometryChart>(
+        geometry: &dyn Geometry<Chart = C>,
         chart: C,
         from: [f64; 3],
         to: [f64; 3],
@@ -529,14 +544,17 @@ mod tests {
             C::point_from_cartesian(chart, &Point::new_cartesian(0.0, from[0], from[1], from[2]));
         let end = C::point_from_cartesian(chart, &Point::new_cartesian(0.0, to[0], to[1], to[2]));
         let d = end.vector - start.vector;
-        let step = |x: Point<C>, t: f64, step: usize| Step {
-            x,
-            p: FourVector::new(1.0, d[1], d[2], d[3], x),
-            t,
-            step,
-            walls: Walls::NONE,
+        let step = |x: Point<C>, t: f64, step: usize| {
+            let scale = geometry.step_parameter_scale(&x);
+            Step {
+                x,
+                p: FourVector::new(1.0, d[1] / scale, d[2] / scale, d[3] / scale, x),
+                t,
+                step,
+                walls: Walls::NONE,
+            }
         };
-        (step(start, 0.0, 0), step(end, 0.5, 1))
+        (step(start, 0.0, 0), step(end, 1.0, 1))
     }
 
     fn regression_objects<C: crate::geometry::coordinates::chart::GeometryChart>()
@@ -580,17 +598,24 @@ mod tests {
     fn describe_hits<G: Geometry>(name: &str, geometry: &G, chart: G::Chart) -> Vec<String> {
         let mut lines = Vec::new();
         for (i, (from, to)) in REGRESSION_CHORDS.iter().enumerate() {
-            let (start, end) = chord(chart, *from, *to);
+            let (start, end) = chord(geometry, chart, *from, *to);
             let mut objects = Objects::new(geometry);
             for (j, hittable) in regression_objects().into_iter().enumerate() {
                 let hit = hit_in_segment_chart(hittable.as_ref(), &start, &end, geometry);
                 lines.push(format!("{name} chord {i} object {j}: {hit:?}"));
                 objects.add_object(hittable);
             }
+            // The conserved components of the momentum the step starts with, as a traced ray
+            // would carry them.
+            let e_t = FourVector::new(1.0, 0.0, 0.0, 0.0, start.x);
             let frequency = RayFrequencyData {
                 observer_energy: geometry.signature()[0],
-                p_t: 1.0,
-                p_phi: 0.0,
+                p_t: geometry.inner_product(&start.x, &e_t, &start.p),
+                p_phi: geometry.inner_product(
+                    &start.x,
+                    &geometry.axial_killing_vector(&start.x),
+                    &start.p,
+                ),
             };
             let radiance = objects
                 .intersects(&start, &end, &frequency, &[])
@@ -605,6 +630,12 @@ mod tests {
     /// instead of the Cartesian view. The interface change must not alter images. They matched
     /// bit for bit on the machine that recorded them; other platforms' libm (sin, atan2, ...) can
     /// differ in the last bits, so the numbers are compared to a relative 1e-12.
+    ///
+    /// The disc's rows in the curvilinear charts, and the radiances that depend on the momentum,
+    /// were recorded again when the disc started to follow the segment's Hermite curve and to
+    /// take its redshift from the ray's conserved quantities, and the chords here got momenta
+    /// consistent with their ends. The disc's hits in the Cartesian charts (euclidean, kerr),
+    /// where that curve is the chord, and every hit of the sphere stayed as first recorded.
     #[test]
     fn sphere_and_disc_hits_are_unchanged_by_the_segment_interface() {
         use crate::geometry::atlases::spherical::SphericalChart;
@@ -638,10 +669,10 @@ mod tests {
             "euclidean chord 1 object 1: None",
             "euclidean chord 1 radiance: Ok(Some([0.12877815280731883, 0.07128080836358026, 0.5532954873079715, 0.0]))",
             "euclidean chord 2 object 0: None",
-            "euclidean chord 2 object 1: Some(([0.0, 6.057142857142857, 1.1142857142857143, 0.0], 0.6769296841489723, 0.5325483852915562, 0.5714285714285715))",
+            "euclidean chord 2 object 1: Some(([0.0, 6.057142857142857, 1.1142857142857143, 0.0], 0.6769296841489723, 0.5325483852915562, 0.5714285714285716))",
             "euclidean chord 2 radiance: Ok(Some([0.25538724874935814, 0.1479483216599326, 0.04527956545427967, 0.0]))",
             "euclidean chord 3 object 0: None",
-            "euclidean chord 3 object 1: Some(([0.0, -3.085714285714286, -4.885714285714285, 0.0], 0.4208548066531368, 0.37468677720079996, 0.28571428571428575))",
+            "euclidean chord 3 object 1: Some(([0.0, -3.085714285714286, -4.885714285714285, 0.0], 0.4208548066531368, 0.37468677720079996, 0.28571428571428586))",
             "euclidean chord 3 radiance: Ok(Some([0.12877815280731883, 0.07128080836358026, 0.5532954873079715, 0.0]))",
             "schwarzschild chord 0 object 0: Some(([0.0, 9.386550552250036, 0.06604983212344599, 0.5358964643394295], 0.41470942871491023, 0.1355259059800457, 0.3267833591256822))",
             "schwarzschild chord 0 object 1: None",
@@ -650,23 +681,23 @@ mod tests {
             "schwarzschild chord 1 object 1: None",
             "schwarzschild chord 1 radiance: Ok(Some([0.22110545290482683, 0.12238547512195613, 0.9499798424230322, 0.0]))",
             "schwarzschild chord 2 object 0: None",
-            "schwarzschild chord 2 object 1: Some(([0.0, 6.158783341285677, 1.5707963267948966, 0.18192818561244892], 0.6769296841489724, 0.5325483852915562, 0.5714285714285723))",
-            "schwarzschild chord 2 radiance: Ok(Some([0.427710346914153, 0.24777677152017757, 0.07583205012548899, 0.0]))",
+            "schwarzschild chord 2 object 1: Some(([0.0, 6.169843193608275, 1.5707963267948966, 0.18192348503353725], 0.6778362819137318, 0.5327143008465499, 0.5765977233137587))",
+            "schwarzschild chord 2 radiance: Ok(Some([0.4317802263901803, 0.25013449235700524, 0.07655363029453913, 0.0]))",
             "schwarzschild chord 3 object 0: None",
-            "schwarzschild chord 3 object 1: Some(([0.0, 5.778567013948517, 1.5707963267948966, -2.1341125882868646], 0.4208548066531368, 0.3746867772007999, 0.2857142857142849))",
-            "schwarzschild chord 3 radiance: Ok(Some([0.06973776524073778, 0.03860099070738391, 0.2996283916292516, 0.0]))",
-            "schwarzschild-rotated chord 0 object 0: Some(([0.0, 9.386550552250032, 1.5370886214215245, -1.513984411802671], 0.4147094287149099, 0.13552590598004707, 0.3267833591256828))",
+            "schwarzschild chord 3 object 1: Some(([0.0, 5.792046404440656, 1.5707963267948966, -2.1341564401490394], 0.42024944486027055, 0.37374055136635975, 0.2801718070314133))",
+            "schwarzschild chord 3 radiance: Ok(Some([0.06849313234327761, 0.03791206609468497, 0.29428082489912355, 0.0]))",
+            "schwarzschild-rotated chord 0 object 0: Some(([0.0, 9.386550552250034, 1.5370886214215247, -1.513984411802671], 0.41470942871491023, 0.135525905980047, 0.32678335912568257))",
             "schwarzschild-rotated chord 0 object 1: None",
             "schwarzschild-rotated chord 0 radiance: Ok(Some([0.36584382838054486, 0.21193689451451936, 0.06486326022274741, 0.0]))",
-            "schwarzschild-rotated chord 1 object 0: Some(([0.0, 6.609848896382357, 1.4987204473011015, -1.5993165070925006], 0.19013355903045803, 0.8891713314544248, 0.35333475601398706))",
+            "schwarzschild-rotated chord 1 object 0: Some(([0.0, 6.609848896382357, 1.4987204473011018, -1.5993165070925006], 0.19013355903045792, 0.889171331454425, 0.35333475601398695))",
             "schwarzschild-rotated chord 1 object 1: None",
             "schwarzschild-rotated chord 1 radiance: Ok(Some([0.22110545290482683, 0.12238547512195613, 0.9499798424230322, 0.0]))",
             "schwarzschild-rotated chord 2 object 0: None",
-            "schwarzschild-rotated chord 2 object 1: Some(([0.0, 6.158783341285677, 1.3888681411824477, 1.1264439897817636e-17], 0.6769296841489724, 0.5325483852915562, 0.5714285714285714))",
-            "schwarzschild-rotated chord 2 radiance: Ok(Some([0.42840041606852475, 0.2481765353052473, 0.07595439778221959, 0.0]))",
+            "schwarzschild-rotated chord 2 object 1: Some(([0.0, 6.169676994958622, 1.389194662085804, 1.1243770872641267e-17], 0.6778331786957926, 0.5326545664627729, 0.5753046270320147))",
+            "schwarzschild-rotated chord 2 radiance: Ok(Some([0.42631179557984444, 0.2469665771049142, 0.07558409022540354, 0.0]))",
             "schwarzschild-rotated chord 3 object 0: None",
-            "schwarzschild-rotated chord 3 object 1: Some(([0.0, 5.778567013948517, 2.578276392097825, -3.141592653589793], 0.42085480665313674, 0.3746867772007999, 0.28571428571428625))",
-            "schwarzschild-rotated chord 3 radiance: Ok(Some([0.06719659479596594, 0.03719441141156191, 0.28871024977893034, 0.0]))",
+            "schwarzschild-rotated chord 3 object 1: Some(([0.0, 5.489578384922177, 2.641231042150452, -3.141592653589793], 0.44044878488444195, 0.39108585934780515, 0.4651479134873053))",
+            "schwarzschild-rotated chord 3 radiance: Ok(Some([1.103777211058049, 0.6394288934244606, 0.19569713335255468, 0.0]))",
             "kerr chord 0 object 0: Some(([0.0, 0.5326783359125683, 0.31633916795628414, 9.366083204371588], 0.41470942871491023, 0.135525905980047, 0.32678335912568257))",
             "kerr chord 0 object 1: None",
             "kerr chord 0 radiance: Ok(Some([0.07488818250317172, 0.0433834538245905, 0.013277500650521136, 0.0]))",
@@ -674,23 +705,23 @@ mod tests {
             "kerr chord 1 object 1: None",
             "kerr chord 1 radiance: Ok(Some([14.702510348608904, 8.138079323057239, 63.16935326876137, 0.0]))",
             "kerr chord 2 object 0: None",
-            "kerr chord 2 object 1: Some(([0.0, 6.057142857142857, 1.1142857142857143, 0.0], 0.6752634957251628, 0.5322418694966101, 0.5714285714285715))",
-            "kerr chord 2 radiance: Ok(Some([0.3725282208871122, 0.2158092282254065, 0.06604838747363946, 0.0]))",
+            "kerr chord 2 object 1: Some(([0.0, 6.057142857142857, 1.1142857142857143, 0.0], 0.6752634957251628, 0.5322418694966101, 0.5714285714285716))",
+            "kerr chord 2 radiance: Ok(Some([0.3637883036021612, 0.21074610898164128, 0.06449882045842284, 0.0]))",
             "kerr chord 3 object 0: None",
-            "kerr chord 3 object 1: Some(([0.0, -3.085714285714286, -4.885714285714285, 0.0], 0.42181921139485745, 0.37621375137519103, 0.28571428571428575))",
-            "kerr chord 3 radiance: Ok(Some([0.08686271958302028, 0.04807993229877102, 0.3732057784094217, 0.0]))",
-            "kerr-bl chord 0 object 0: Some(([-2.1282672827239164, 9.386492703774477, 0.06595659457305639, 0.5389438958996196], 0.41470942871491023, 0.13552590598004646, 0.3267833591256824))",
+            "kerr chord 3 object 1: Some(([0.0, -3.085714285714286, -4.885714285714285, 0.0], 0.42181921139485745, 0.37621375137519103, 0.28571428571428586))",
+            "kerr chord 3 radiance: Ok(Some([0.08495658389681265, 0.047024855101268116, 0.3650160641575535, 0.0]))",
+            "kerr-bl chord 0 object 0: Some(([-2.1282672827239164, 9.386492703774477, 0.06595659457305639, 0.5389438958996196], 0.41470942871491023, 0.1355259059800465, 0.3267833591256824))",
             "kerr-bl chord 0 object 1: None",
-            "kerr-bl chord 0 radiance: Ok(Some([0.3022506098683806, 0.1750967233865483, 0.05358833042820695, 0.0]))",
+            "kerr-bl chord 0 radiance: Ok(Some([0.3022490238340878, 0.1750958045814284, 0.05358804922801421, 0.0]))",
             "kerr-bl chord 1 object 0: Some(([-1.7280469972329378, 6.6097361659209675, 0.07728442275590021, 1.9532826755009687], 0.19013355903045714, 0.8891713314544233, 0.35333475601398756))",
             "kerr-bl chord 1 object 1: None",
-            "kerr-bl chord 1 radiance: Ok(Some([0.16523378761079136, 0.0914595969356377, 0.70992716577201, 0.0]))",
+            "kerr-bl chord 1 radiance: Ok(Some([0.16447761391025553, 0.09104104245677264, 0.7066782645647265, 0.0]))",
             "kerr-bl chord 2 object 0: None",
-            "kerr-bl chord 2 object 1: Some(([-1.6409330418794494, 6.138453571128315, 1.5707963267948966, 0.18933066928922315], 0.6752634957251628, 0.5322418694966101, 0.5714285714285718))",
-            "kerr-bl chord 2 radiance: Ok(Some([0.3427474564895322, 0.19855694123007583, 0.06076832718315053, 0.0]))",
+            "kerr-bl chord 2 object 1: Some(([-1.643086160195682, 6.149616893480861, 1.5707963267948966, 0.18930122270027683], 0.6761784560652078, 0.5324099845083115, 0.576630245118889))",
+            "kerr-bl chord 2 radiance: Ok(Some([0.2913563108202143, 0.16878554979534272, 0.05165679653508739, 0.0]))",
             "kerr-bl chord 3 object 0: None",
-            "kerr-bl chord 3 object 1: Some(([-1.5644273085189786, 5.756894712837284, 1.5707963267948966, -2.1256343794778627], 0.4218192113948574, 0.376213751375191, 0.28571428571428514))",
-            "kerr-bl chord 3 radiance: Ok(Some([0.09502846253044299, 0.052599804229628656, 0.408289902733568, 0.0]))",
+            "kerr-bl chord 3 object 1: Some(([-1.5672562781021622, 5.770493756493285, 1.5707963267948966, -2.1257134878123964], 0.4212094654694871, 0.3752585011238036, 0.28013516764845836))",
+            "kerr-bl chord 3 radiance: Ok(Some([0.1437297674539591, 0.07955677097928797, 0.6175351174906749, 0.0]))",
         ];
         assert_eq!(actual.len(), expected.len());
         for (actual, expected) in actual.iter().zip(expected) {
