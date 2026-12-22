@@ -334,11 +334,45 @@ impl KerrBL {
             .transition_point(position, self.boyer_lindquist_chart())
     }
 
-    fn vector_in_bl(&self, vector: &FourVector<KerrChart>) -> FourVector<KerrChart> {
-        vector
-            .at
-            .chart
-            .transition_four_vector(vector, self.boyer_lindquist_chart())
+    /// E, L_z and Q of a momentum in the Kerr-Schild chart, without going through
+    /// Boyer-Lindquist coordinates: rays are in this chart because those are singular nearby.
+    ///
+    /// d_theta at fixed r and azimuth is the same field in both charts (their times and
+    /// azimuths differ by functions of r only), and in Kerr-Schild coordinates it is
+    /// (0, x cot(theta), y cot(theta), -r sin(theta)). With rho² = x² + y² = (r² + a²) sin²(theta)
+    /// both p_theta and L_z / sin(theta) are projections on unit vectors of the x-y plane,
+    /// which stay finite on the axis.
+    fn constants_of_motion_kerr_schild(
+        &self,
+        position: &Point<KerrChart>,
+        momentum: &FourVector<KerrChart>,
+    ) -> ConstantsOfMotion {
+        let (x, y) = (position[1], position[2]);
+        let (r, theta) = self.r_theta(position);
+        let p_cov = self.metric_at(position) * momentum.vector;
+        let e = -p_cov[0];
+        let l_z = x * p_cov[2] - y * p_cov[1];
+
+        let rho = x.hypot(y);
+        // On the axis itself every direction of the plane is radial; L_z is zero there.
+        let (unit_x, unit_y) = if rho > 0.0 {
+            (x / rho, y / rho)
+        } else {
+            (1.0, 0.0)
+        };
+        let scale = (r * r + self.a * self.a).sqrt();
+        let (sin_t, cos_t) = theta.sin_cos();
+        let p_theta =
+            cos_t * scale * (unit_x * p_cov[1] + unit_y * p_cov[2]) - r * sin_t * p_cov[3];
+        let l_z_over_sin = scale * (unit_x * p_cov[2] - unit_y * p_cov[1]);
+        let q = p_theta * p_theta
+            + cos_t * cos_t * (l_z_over_sin * l_z_over_sin - self.a * self.a * e * e);
+
+        let mut constants = ConstantsOfMotion::default();
+        constants.push("E", e);
+        constants.push("L_z", l_z);
+        constants.push("Q", q);
+        constants
     }
 }
 
@@ -623,7 +657,9 @@ impl Geometry for KerrBL {
         position: &Point<KerrChart>,
         momentum: &FourVector<KerrChart>,
     ) -> ConstantsOfMotion {
-        let (position, momentum) = (&self.point_in_bl(position), &self.vector_in_bl(momentum));
+        if let KerrChart::KerrSchild(_) = position.chart {
+            return self.constants_of_motion_kerr_schild(position, momentum);
+        }
         let r = position[1];
         let theta = position[2];
         let g = metric_bl(self.radius, self.a, r, theta);
@@ -654,6 +690,53 @@ impl Geometry for KerrBL {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The constants of a momentum in the Kerr-Schild chart are those of the same momentum in
+    /// Boyer-Lindquist coordinates, and they exist on the spin axis, where the latter do not.
+    #[test]
+    fn constants_of_motion_agree_between_the_charts_and_exist_on_the_axis() {
+        use crate::geometry::atlases::Atlas;
+        let geometry = KerrBL::new(2.0, 0.9, 1e-4);
+        let bl = geometry.boyer_lindquist_chart();
+        let ks = crate::geometry::spacetimes::kerr::Kerr::new(2.0, 0.9, 1e-4).kerr_schild_chart();
+        for &(theta, phi) in &[(0.05, 0.3), (0.4, -2.0), (1.3, 1.0), (3.0, 2.5)] {
+            let at = Point::new(0.0, 5.0, theta, phi, bl);
+            let momentum = FourVector::new(1.3, -0.7, 0.11, 0.05, at);
+            let expected = geometry.get_constants_of_motion(&at, &momentum);
+            let moved = bl.transition_four_vector(&momentum, ks);
+            let actual = geometry.get_constants_of_motion(&moved.at, &moved);
+            for (expected, actual) in expected.as_slice().iter().zip(actual.as_slice()) {
+                assert_eq!(expected.0, actual.0);
+                assert_abs_diff_eq!(expected.1, actual.1, epsilon = 1e-9 * (1.0 + expected.1.abs()));
+            }
+        }
+
+        // The ray of the review: it rounds onto the axis at the first change of chart.
+        let on_axis = Point::new(0.0, 0.0, 0.0, 10.0, ks);
+        let momentum = FourVector::new(1.25, 0.1, -0.2, 1.0, on_axis);
+        let constants = geometry.get_constants_of_motion(&on_axis, &momentum);
+        assert!(constants.as_slice().iter().all(|(_, value)| value.is_finite()));
+        assert_abs_diff_eq!(constants.as_slice()[1].1, 0.0);
+    }
+
+    /// A ray that starts so close to the axis that the change of chart rounds it onto the
+    /// axis used to panic in the Boyer-Lindquist Jacobian when its constants were recorded.
+    #[test]
+    fn a_ray_along_the_spin_axis_escapes() {
+        use crate::rendering::integration::integrator::{
+            IntegrationConfiguration, Integrator, StopReason,
+        };
+        let geometry = KerrBL::new(2.0, 0.0, 1e-4);
+        let at = Point::new(0.0, 10.0, 1.01e-8, 0.0, geometry.boyer_lindquist_chart());
+        let ray = Ray::new(0, 0, at, FourVector::new(1.25, 1.0, 0.0, 0.0, at));
+        let integrator = Integrator::new(
+            &geometry,
+            IntegrationConfiguration::new(20_000, 2000.0, 0.01, 1e-12),
+        );
+        let (path, stop) = integrator.integrate(&ray).unwrap();
+        assert_eq!(stop, Some(StopReason::CelestialSphereReached));
+        assert!(path.steps.iter().all(|step| step.x.vector.iter().all(|c| c.is_finite())));
+    }
     use crate::geometry::coordinates::conversion::CartesianConvertible;
     use crate::rendering::ray::Ray;
     use approx::assert_abs_diff_eq;
