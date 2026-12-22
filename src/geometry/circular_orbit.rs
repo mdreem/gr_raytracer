@@ -126,6 +126,44 @@ pub fn conserved_angular_momentum(r_s: f64, a: f64, r: f64) -> Result<f64, Raytr
     Ok((g_tphi + g_phiphi * omega) * c.u_t)
 }
 
+/// The four-velocity of gas that has left the disc at the ISCO and falls into the hole, in
+/// equatorial Boyer-Lindquist components: u = u_t d_t + u_r d_r + u_phi d_phi.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlungeDecomposition {
+    pub u_t: f64,
+    pub u_r: f64,
+    pub u_phi: f64,
+}
+
+/// Gas inside the ISCO, where no circular orbit is stable: it falls along a geodesic and keeps
+/// the specific energy E and angular momentum L it had on the ISCO (Cunningham 1975, the model
+/// behind the inner emission profiles of Gralla, Holz & Wald 2019). In the equatorial plane,
+/// with P = E (r^2 + a^2) - a L:
+///
+///     r^2 u^t   = (r^2 + a^2) P / Delta + a (L - a E)
+///     r^2 u^phi = a P / Delta + L - a E
+///     (r^2 u^r)^2 = P^2 - Delta [(L - a E)^2 + r^2],  u^r < 0
+///
+/// The radial potential has a triple root at the ISCO, so there this is the circular orbit.
+/// The components diverge at the horizon, as Boyer-Lindquist coordinates do.
+pub fn plunging_velocity(r_s: f64, a: f64, r: f64) -> Result<PlungeDecomposition, RaytracerError> {
+    let isco = r_isco(r_s, a);
+    let e = conserved_energy(r_s, a, isco)?;
+    let l = conserved_angular_momentum(r_s, a, isco)?;
+    let delta = r * r - r_s * r + a * a;
+    if delta <= 0.0 || !delta.is_finite() {
+        return Err(RaytracerError::NoCircularOrbitPossible);
+    }
+    let p = e * (r * r + a * a) - a * l;
+    let carter = l - a * e;
+    let radial = p * p - delta * (carter * carter + r * r);
+    Ok(PlungeDecomposition {
+        u_t: ((r * r + a * a) * p / delta + a * carter) / (r * r),
+        u_r: -radial.max(0.0).sqrt() / (r * r),
+        u_phi: (a * p / delta + carter) / (r * r),
+    })
+}
+
 /// ISCO radius (innermost stable circular orbit). The disc is assumed to
 /// orbit in +phi: a >= 0 selects the prograde branch, a < 0 the retrograde
 /// branch (hole spinning against the disc), whose ISCO lies much farther
@@ -373,5 +411,69 @@ mod tests {
             FourVector::new(-1.2, 0.1, -0.03, 0.09, pos_bl),
         ];
         check(&kerr_bl, &pos_bl, &probes_bl, -1.0);
+    }
+
+    /// Plunging gas is a unit timelike vector in every geometry and chart, keeps the ISCO's
+    /// energy and angular momentum, and joins the circular orbit at the ISCO.
+    #[test]
+    fn plunging_gas_is_normalised_and_keeps_the_isco_constants() {
+        use crate::geometry::atlases::Atlas;
+
+        fn check<G: Geometry>(geometry: &G, at: impl Fn(f64) -> Point<G::Chart>, r_s: f64, a: f64) {
+            let isco = geometry.isco_radius().unwrap();
+            assert_abs_diff_eq!(isco, r_isco(r_s, a), epsilon = 1e-12);
+            let (e, l) = (
+                conserved_energy(r_s, a, isco).unwrap(),
+                conserved_angular_momentum(r_s, a, isco).unwrap(),
+            );
+            let horizon = 0.5 * r_s + (0.25 * r_s * r_s - a * a).sqrt();
+            for fraction in [0.05, 0.3, 0.6, 0.9, 1.0] {
+                let r = horizon + fraction * (isco - horizon);
+                let position = at(r);
+                let u = geometry.get_plunging_velocity_at(&position).unwrap();
+                // The geometries differ in the sign convention of their metric.
+                let sign = -geometry.signature()[0];
+                let product = |v: &FourVector<G::Chart>| sign * geometry.inner_product(&position, v, &u);
+                assert_abs_diff_eq!(product(&u), -1.0, epsilon = 1e-9);
+                let e_t = FourVector::new(1.0, 0.0, 0.0, 0.0, position);
+                let axial = geometry.axial_killing_vector(&position);
+                assert_abs_diff_eq!(-product(&e_t), e, epsilon = 1e-9);
+                assert_abs_diff_eq!(product(&axial), l, epsilon = 1e-9);
+            }
+            // At the ISCO the plunge starts as the circular orbit: the radial velocity vanishes.
+            let position = at(isco);
+            let (plunging, circular) = (
+                geometry.get_plunging_velocity_at(&position).unwrap(),
+                geometry.get_circular_orbit_velocity_at(&position).unwrap(),
+            );
+            assert_abs_diff_eq!(plunging.vector, circular.vector, epsilon = 1e-6);
+        }
+
+        let schwarzschild = Schwarzschild::new(2.0, 1e-4);
+        check(
+            &schwarzschild,
+            |r| Point::new_spherical(0.0, r, std::f64::consts::FRAC_PI_2, 0.7),
+            2.0,
+            0.0,
+        );
+        for a in [0.0, 0.6, 0.94, -0.8] {
+            let (bl, ks) = (KerrBL::new(2.0, a, 1e-4), Kerr::new(2.0, a, 1e-4));
+            let bl_chart = bl.boyer_lindquist_chart();
+            check(
+                &bl,
+                |r| Point::new(0.0, r, std::f64::consts::FRAC_PI_2, 0.7, bl_chart),
+                2.0,
+                a,
+            );
+            check(
+                &ks,
+                |r| {
+                    let point = Point::new(0.0, r, std::f64::consts::FRAC_PI_2, 0.7, bl_chart);
+                    bl_chart.transition_point(&point, ks.kerr_schild_chart())
+                },
+                2.0,
+                a,
+            );
+        }
     }
 }
