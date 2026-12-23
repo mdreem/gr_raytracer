@@ -318,7 +318,7 @@ mod tests {
                 0.0,
                 Point::new_cartesian(0.0, 10.0, 0.0, 0.0),
             ),
-            PI / 2.0,
+            PI,
             11,
             11,
             0.0,
@@ -412,18 +412,7 @@ mod tests {
 
         let position = Point::new_spherical(0.0, r_camera, PI / 2.0, 0.0);
         let velocity = FourVector::new(a_camera.sqrt().recip(), 0.0, 0.0, 0.0, position);
-        let camera = Camera::new(
-            position,
-            velocity,
-            PI / 2.0,
-            11,
-            11,
-            0.0,
-            0.0,
-            0.0,
-            &geometry,
-        )
-        .unwrap();
+        let camera = Camera::new(position, velocity, PI, 11, 11, 0.0, 0.0, 0.0, &geometry).unwrap();
         let ray = camera.get_ray_for(5, 5);
 
         let integrator = Integrator::new(

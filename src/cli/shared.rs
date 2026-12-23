@@ -415,8 +415,7 @@ where
     let camera = Camera::new(
         camera_position,
         camera_momentum,
-        // The camera's alpha is half the edge-to-edge angle.
-        opts.fov.to_radians() / 2.0,
+        opts.fov.to_radians(),
         opts.height,
         opts.width,
         opts.phi,

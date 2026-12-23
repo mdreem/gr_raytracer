@@ -21,7 +21,8 @@ pub enum CameraError {
 
 #[derive(Debug, Clone)]
 pub struct Camera<C: Chart> {
-    alpha: f64,
+    /// Full edge-to-edge vertical field of view, in radians.
+    vertical_fov_radians: f64,
     pub rows: i64,
     pub columns: i64,
     pub position: Point<C>,
@@ -89,10 +90,12 @@ fn spatial_handedness<C: CartesianConvertible>(position: &Point<C>, tetrad: &Tet
 }
 
 impl<C: CartesianConvertible> Camera<C> {
+    /// Create a stereographic camera with a full vertical field of view in radians.
+    /// The intended range is `0 < vertical_fov_radians < 2 * PI`.
     pub fn new<G: Geometry<Chart = C>>(
         position: Point<C>,
         velocity: FourVector<C>,
-        alpha: f64,
+        vertical_fov_radians: f64,
         rows: i64,
         columns: i64,
         phi: f64,
@@ -128,7 +131,7 @@ impl<C: CartesianConvertible> Camera<C> {
         Ok(Self {
             position,
             velocity,
-            alpha,
+            vertical_fov_radians,
             rows,
             columns,
             tetrad,
@@ -155,14 +158,21 @@ impl<C: CartesianConvertible> Camera<C> {
         .normalize()
     }
 
-    /// Generates ray direction using pinhole camera projection.
+    fn image_plane_half_height(&self) -> f64 {
+        // The paper uses alpha = half the horizontal FOV. We use the full
+        // vertical FOV, so its tan(alpha / 2) becomes tan(vertical_fov / 4).
+        (self.vertical_fov_radians / 4.0).tan()
+    }
+
+    /// Generates a unit spacelike sky direction using stereographic projection.
     ///
     /// Algorithm (from https://arxiv.org/abs/1511.06025):
     /// 1. Map pixel (row, col) to image plane coordinates (i', j')
     /// 2. Construct spacelike vector: w = e_z + i' e_x + j' e_y
-    /// 3. Project to null direction: k = -e_z + 2w / (-w·w)
+    /// 3. Project to sky direction: k = -e_z + 2w / (spatial_signature * w·w)
     ///
-    /// This ensures k·k = 0 (null geodesic) in the observer's tetrad frame.
+    /// This gives k·k = spatial_signature in the observer's tetrad frame.
+    /// Subtracting the timelike tetrad vector in `get_ray_for` gives null momentum.
     ///
     /// Coordinate convention:
     /// - e_x: horizontal (right) in image
@@ -174,13 +184,12 @@ impl<C: CartesianConvertible> Camera<C> {
     fn get_direction_for(&self, row: f64, column: f64) -> FourVector<C> {
         let shifted_column = column + 1.0; // Convert to 1-based index.
         let shifted_row = row + 1.0; // Convert to 1-based index.
-        let tan_half_alpha = f64::tan(self.alpha / 2.0);
-        // To ensure square pixels, we use the same angular scale for both directions.
-        // alpha is treated as the vertical field of view (FOV).
+        let plane_half_height = self.image_plane_half_height();
+        // Use the same image-plane scale in both directions for square pixels.
         let i_prime = self.spatial_handedness
-            * (2.0 * tan_half_alpha / (self.rows as f64))
+            * (2.0 * plane_half_height / (self.rows as f64))
             * (shifted_column - (self.columns as f64 + 1.0) / 2.0);
-        let j_prime = (2.0 * tan_half_alpha / (self.rows as f64))
+        let j_prime = (2.0 * plane_half_height / (self.rows as f64))
             * (shifted_row - (self.rows as f64 + 1.0) / 2.0);
 
         let w = self.tetrad.z + i_prime * self.tetrad.x + j_prime * self.tetrad.y;
@@ -191,11 +200,12 @@ impl<C: CartesianConvertible> Camera<C> {
         -self.tetrad.z + 2.0 * w / (self.spatial_signature * w_squared)
     }
 
-    /// Angle one pixel spans at the image centre (alpha is the vertical field
-    /// of view). An approximation away from the centre, good enough as a
-    /// "different pixel" threshold.
+    /// Approximate angular width of one pixel at the image centre, in radians.
+    /// Stereographic theta = 2 atan(r) has derivative 2 at the centre, giving
+    /// 4 tan(vertical_fov / 4) / rows. Angular pixel widths vary across the image;
+    /// this central scale is used as the accuracy check's reference threshold.
     pub fn pixel_angle(&self) -> f64 {
-        self.alpha / self.rows as f64
+        4.0 * self.image_plane_half_height() / self.rows as f64
     }
 
     pub fn get_ray_for(&self, row: i64, column: i64) -> Ray<C> {
@@ -240,12 +250,96 @@ mod tests {
     use std::f64::consts::PI;
 
     #[test]
+    fn vertical_fov_matches_image_borders() {
+        let geometry = EuclideanSpace::new();
+        let position = Point::new_cartesian(0.0, 1.0, 0.0, 0.0);
+        for fov_degrees in [30.0_f64, 90.0, 180.0, 270.0] {
+            let vertical_fov = fov_degrees.to_radians();
+            for (rows, columns) in [(11, 21), (1080, 1920)] {
+                let camera = Camera::new(
+                    position,
+                    FourVector::new(1.0, 0.0, 0.0, 0.0, position),
+                    vertical_fov,
+                    rows,
+                    columns,
+                    0.0,
+                    0.0,
+                    0.0,
+                    &geometry,
+                )
+                .unwrap();
+                let center_column = (columns as f64 - 1.0) / 2.0;
+                for (row, sign) in [(-0.5, -1.0), (rows as f64 - 0.5, 1.0)] {
+                    let direction = camera.local_direction_of(
+                        &geometry,
+                        &camera.get_direction_for(row, center_column),
+                    );
+                    // Measure each edge from the view axis: the shortest angle
+                    // between both edges would fold FOVs greater than 180 degrees.
+                    assert_abs_diff_eq!(
+                        direction.y.atan2(direction.z),
+                        sign * vertical_fov / 2.0,
+                        epsilon = 1e-12
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_angle_matches_adjacent_central_rays() {
+        let geometry = EuclideanSpace::new();
+        let position = Point::new_cartesian(0.0, 1.0, 0.0, 0.0);
+        for fov_degrees in [30.0_f64, 90.0, 180.0, 270.0] {
+            for resolution in [1080, 2160] {
+                for horizontal in [false, true] {
+                    // An even dimension straddles the optical axis; the odd
+                    // perpendicular dimension places both rays on that axis.
+                    let (rows, columns) = if horizontal {
+                        (resolution + 1, resolution)
+                    } else {
+                        (resolution, resolution + 1)
+                    };
+                    let camera = Camera::new(
+                        position,
+                        FourVector::new(1.0, 0.0, 0.0, 0.0, position),
+                        fov_degrees.to_radians(),
+                        rows,
+                        columns,
+                        0.0,
+                        0.0,
+                        0.0,
+                        &geometry,
+                    )
+                    .unwrap();
+                    let a = if horizontal {
+                        camera.get_ray_for(rows / 2, columns / 2 - 1)
+                    } else {
+                        camera.get_ray_for(rows / 2 - 1, columns / 2)
+                    };
+                    let b = camera.get_ray_for(rows / 2, columns / 2);
+                    let u = camera.local_direction_of(&geometry, &a.momentum);
+                    let v = camera.local_direction_of(&geometry, &b.momentum);
+                    let separation = u.cross(&v).norm().atan2(u.dot(&v));
+                    // pixel_angle is a differential approximation. At these
+                    // resolutions its finite-pixel error is below two ppm.
+                    assert_abs_diff_eq!(
+                        camera.pixel_angle(),
+                        separation,
+                        epsilon = separation * 2e-6
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_get_direction_for() {
         let position = Point::new_cartesian(0.0, 1.0, 0.0, 0.0);
         let camera = Camera::new(
             position.clone(),
             FourVector::new(1.0, 0.0, 0.0, 0.0, position),
-            PI / 2.0,
+            PI,
             11,
             11,
             0.0,
@@ -310,7 +404,7 @@ mod tests {
         let camera = Camera::new(
             Point::new_cartesian(0.0, 1.0, 0.0, 0.0),
             FourVector::new(1.0, 0.0, 0.0, 0.0, Point::new_cartesian(0.0, 1.0, 0.0, 0.0)),
-            PI / 2.0,
+            PI,
             11,
             11,
             0.0,
@@ -338,7 +432,7 @@ mod tests {
         let camera_euclidean = Camera::new(
             position.clone(),
             velocity.clone(),
-            PI / 2.0,
+            PI,
             100,
             100,
             0.0,
@@ -353,7 +447,7 @@ mod tests {
         let camera_euclidean_spherical = Camera::new(
             position_spherical,
             FourVector::new(1.0, 0.0, 0.0, 0.0, position_spherical),
-            PI / 2.0,
+            PI,
             100,
             100,
             0.0,
@@ -385,7 +479,7 @@ mod tests {
         let camera_euclidean = Camera::new(
             position.clone(),
             velocity.clone(),
-            PI / 2.0,
+            PI,
             100,
             100,
             0.0,
@@ -400,7 +494,7 @@ mod tests {
         let camera_euclidean_schwarzschild = Camera::new(
             position_spherical,
             FourVector::new(1.0, 0.0, 0.0, 0.0, position_spherical),
-            PI / 2.0,
+            PI,
             100,
             100,
             0.0,
@@ -432,18 +526,7 @@ mod tests {
         let position = cartesian_to_spherical(&Point::new_cartesian(0.0, 10.0, 0.0, 0.0));
         let geometry = Schwarzschild::new(0.0, 0.0);
         let velocity = FourVector::new(1.0, 0.0, 0.0, 0.0, position);
-        let camera = Camera::new(
-            position,
-            velocity,
-            PI / 2.0,
-            11,
-            11,
-            0.0,
-            0.0,
-            0.0,
-            &geometry,
-        )
-        .unwrap();
+        let camera = Camera::new(position, velocity, PI, 11, 11, 0.0, 0.0, 0.0, &geometry).unwrap();
 
         let ray = camera.get_ray_for(5, 5);
         let orientation = geometry.signature()[0]
@@ -459,18 +542,7 @@ mod tests {
             &Point::new_cartesian(0.0, 10.0, 0.0, 0.0),
         );
         let velocity = FourVector::new(1.0, 0.0, 0.0, 0.0, position);
-        let camera = Camera::new(
-            position,
-            velocity,
-            PI / 2.0,
-            11,
-            11,
-            0.0,
-            0.0,
-            0.0,
-            &geometry,
-        )
-        .unwrap();
+        let camera = Camera::new(position, velocity, PI, 11, 11, 0.0, 0.0, 0.0, &geometry).unwrap();
 
         let ray = camera.get_ray_for(5, 5);
         let orientation = geometry.signature()[0]

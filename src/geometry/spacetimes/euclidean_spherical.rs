@@ -244,7 +244,7 @@ mod tests {
         let camera = Camera::new(
             position,
             velocity,
-            PI / 2.0,
+            PI,
             rows,
             cols,
             0.0,
