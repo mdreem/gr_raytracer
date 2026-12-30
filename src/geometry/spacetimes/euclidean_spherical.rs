@@ -10,7 +10,7 @@ use crate::rendering::error::RaytracerError;
 use crate::rendering::integration::runge_kutta::OdeFunction;
 use crate::rendering::integration::state::EquationOfMotionState;
 use crate::rendering::light::temperature::{ConstantTemperatureComputer, TemperatureComputer};
-use nalgebra::{Const, Matrix4, OVector};
+use nalgebra::{Const, Matrix4, OVector, Vector4};
 
 pub struct EuclideanSpaceSphericalSolver {
     chart: SphericalChart,
@@ -114,18 +114,23 @@ impl Geometry for EuclideanSpaceSpherical {
         )
     }
 
+    /// The boost that takes the resting observer's time axis T to `velocity` u:
+    /// Λ^μ_ν = δ^μ_ν - (T+u)^μ (T+u)_ν / (1+γ) + 2 u^μ T_ν (Riazuelo 2018, eq. 6), with the
+    /// indices lowered by the flat metric in spherical coordinates.
     fn lorentz_transformation(
         &self,
-        _position: &Point<SphericalChart>,
-        _velocity: &FourVector<SphericalChart>,
+        position: &Point<SphericalChart>,
+        velocity: &FourVector<SphericalChart>,
     ) -> Matrix4<f64> {
-        let mut matrix = Matrix4::zeros();
-        matrix[(0, 0)] = 1.0;
-        matrix[(1, 1)] = 1.0;
-        matrix[(2, 2)] = 1.0;
-        matrix[(3, 3)] = 1.0;
+        let (r, theta) = (position[1], position[2]);
+        let metric = Vector4::new(1.0, -1.0, -r * r, -(r * theta.sin()).powi(2));
+        let t = self.get_tetrad_at(position).t.vector;
+        let u = velocity.vector;
+        let gamma = self.inner_product(position, &self.get_tetrad_at(position).t, velocity);
+        let sum = t + u;
 
-        matrix
+        Matrix4::identity() - sum * sum.component_mul(&metric).transpose() / (1.0 + gamma)
+            + u * t.component_mul(&metric).transpose() * 2.0
     }
 
     fn inside_horizon(&self, _position: &Point<SphericalChart>) -> bool {
