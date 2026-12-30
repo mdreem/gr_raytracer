@@ -11,6 +11,11 @@ updates:
     schedule:
       interval: daily
     open-pull-requests-limit: 10
+    # nalgebra 0.35 implements approx 0.5's traits, so the tests need that version.
+    # Remove once nalgebra has moved on.
+    ignore:
+      - dependency-name: approx
+        versions: [">=0.6"]
     groups:
       all-deps:
         patterns:
