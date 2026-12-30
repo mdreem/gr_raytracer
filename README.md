@@ -70,6 +70,7 @@ Predefined scenes live in [`scene-definitions/`](./scene-definitions). For accur
 | Non-Euclidean & closed universes ($S^3$, $T^3$, Poincaré, $H^3$, Seifert–Weber, honeycombs) | [`docs/non-euclidean-spaces.md`](./docs/non-euclidean-spaces.md) |
 | `Triangle` home charts, flatness checks, `TriangleMesh` (OBJ), and character rig | [`docs/triangles-and-meshes.md`](./docs/triangles-and-meshes.md) |
 | Camera orientation conventions & black-hole CLI commands | [`docs/example-render-commands.md`](./docs/example-render-commands.md) |
+| Every field of a scene file (generated), with a JSON Schema for editors | [`docs/scene-file.md`](./docs/scene-file.md) |
 | Working notes: ideas for new spacetimes, ray bundles and the integrator, with references | [`docs/notes/`](./docs/notes) |
 | Helper scripts (ray export, grading, Gaia download, mesh & texture generators) | [`scripts/Readme.md`](./scripts/Readme.md) |
 

@@ -1,10 +1,9 @@
 celestial_temperature = 0.0
+geometry_type = "Euclidean"
 
 [celestial_texture.Bitmap]
 beaming_exponent = 3.0
 path = "resources/celestial.png"
-
-[geometry_type.Euclidean]
 
 [[objects]]
 

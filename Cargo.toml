@@ -26,4 +26,6 @@ codegen-units = 1
 
 [dev-dependencies]
 approx = "0.5.1"
+schemars = { version = "1.2", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order"] }
 test-log = "0.2.21"

@@ -39,6 +39,7 @@ impl CoverSpace for EuclideanSpace {
 /// How the faces of the cube are glued. The x and y faces always by translation; the z faces by
 /// translation composed with:
 #[derive(Deserialize, Serialize, Default, Debug, PartialEq, Clone, Copy)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum FlatQuotientKind {
     /// nothing: the 3-torus. Every copy of the cube is a translated copy.
     #[default]

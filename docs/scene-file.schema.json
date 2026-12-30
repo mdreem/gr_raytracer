@@ -1,0 +1,1195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RenderConfig",
+  "description": "A scene file.",
+  "type": "object",
+  "properties": {
+    "geometry_type": {
+      "description": "The spacetime or space the scene is in.",
+      "$ref": "#/$defs/GeometryType"
+    },
+    "objects": {
+      "description": "The objects in the scene. An empty list is `objects = []`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ObjectsConfig"
+      }
+    },
+    "celestial_texture": {
+      "description": "The texture of the celestial sphere, the background.",
+      "$ref": "#/$defs/TextureConfig"
+    },
+    "celestial_temperature": {
+      "description": "Temperature of the background in Kelvin, for a `BlackBody` texture.",
+      "type": "number",
+      "format": "double"
+    },
+    "camera_velocity": {
+      "description": "Which observer the camera is boosted to. Defaults to the static\n(Killing) observer so all geometries behave identically; use `Zamo`\nfor close-in or ergosphere cameras (static observers do not exist\nthere), or `Explicit` to pin a four-velocity in the geometry's native\nchart coordinates.",
+      "$ref": "#/$defs/CameraVelocityConfig",
+      "default": "StaticObserver"
+    },
+    "adaptive_sampling": {
+      "description": "Adaptive supersampling quality and edge-detection controls.",
+      "$ref": "#/$defs/AdaptiveSamplingConfig",
+      "default": {
+        "enabled": true,
+        "samples_per_axis": 4,
+        "luminance_contrast_threshold": 0.15,
+        "opacity_contrast_threshold": 0.1,
+        "minimum_luminance": null,
+        "object_hit_opacity_threshold": 0.5,
+        "exclude_background_contrast": true
+      }
+    },
+    "star_catalog": {
+      "description": "Optional Gaia DR3 star catalogue rendered as point sources on the\ncelestial sphere. It is downloaded by scripts/gaia/download.py.\nWhen omitted, only `celestial_texture` is used.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StarCatalogConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "wrap_fade": {
+      "description": "In a quotient space (`FlatQuotient`, `SphericalQuotient`, `HyperbolicQuotient`), dim\neach copy of an object by this factor for every wall of the fundamental domain the ray\ncrossed to reach it: the copy n walls away is seen at `wrap_fade`^n of its brightness,\nas opaque as ever. Unset or 1: every copy as bright.",
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double"
+    }
+  },
+  "required": [
+    "geometry_type",
+    "objects",
+    "celestial_texture",
+    "celestial_temperature"
+  ],
+  "$defs": {
+    "GeometryType": {
+      "description": "The spacetimes and spaces.",
+      "oneOf": [
+        {
+          "description": "Flat space in Cartesian coordinates.",
+          "type": "string",
+          "const": "Euclidean"
+        },
+        {
+          "description": "Flat space in spherical coordinates.",
+          "type": "string",
+          "const": "EuclideanSpherical"
+        },
+        {
+          "description": "A black hole without spin.",
+          "type": "object",
+          "properties": {
+            "Schwarzschild": {
+              "type": "object",
+              "properties": {
+                "radius": {
+                  "description": "Schwarzschild radius 2M; the unit of length is free.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "horizon_epsilon": {
+                  "description": "A ray counts as captured at this distance outside the horizon.",
+                  "type": "number",
+                  "format": "double"
+                }
+              },
+              "required": [
+                "radius",
+                "horizon_epsilon"
+              ]
+            }
+          },
+          "required": [
+            "Schwarzschild"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A spinning black hole in Kerr-Schild coordinates, which go through the horizon.",
+          "type": "object",
+          "properties": {
+            "Kerr": {
+              "type": "object",
+              "properties": {
+                "radius": {
+                  "description": "Schwarzschild radius 2M; the unit of length is free.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "a": {
+                  "description": "Spin a = J/M, a length like `radius`: extremal at `radius` / 2, a naked singularity beyond.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "horizon_epsilon": {
+                  "description": "A ray counts as captured at this distance outside the horizon.",
+                  "type": "number",
+                  "format": "double"
+                }
+              },
+              "required": [
+                "radius",
+                "a",
+                "horizon_epsilon"
+              ]
+            }
+          },
+          "required": [
+            "Kerr"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A spinning black hole in Boyer-Lindquist coordinates, faster than `Kerr` outside the horizon.",
+          "type": "object",
+          "properties": {
+            "KerrBL": {
+              "type": "object",
+              "properties": {
+                "radius": {
+                  "description": "Schwarzschild radius 2M; the unit of length is free.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "a": {
+                  "description": "Spin a = J/M, a length like `radius`: extremal at `radius` / 2, a naked singularity beyond.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "horizon_epsilon": {
+                  "description": "A ray counts as captured at this distance outside the horizon.",
+                  "type": "number",
+                  "format": "double"
+                }
+              },
+              "required": [
+                "radius",
+                "a",
+                "horizon_epsilon"
+              ]
+            }
+          },
+          "required": [
+            "KerrBL"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The static closed universe R x S^3 of radius `radius`. The Cartesian view (camera\nposition, triangle vertices) is the north stereographic chart in units of the radius:\nthe origin is the north pole, the unit sphere the equator, the south pole at infinity.",
+          "type": "object",
+          "properties": {
+            "HyperSphere": {
+              "type": "object",
+              "properties": {
+                "radius": {
+                  "type": "number",
+                  "format": "double"
+                }
+              },
+              "required": [
+                "radius"
+              ]
+            }
+          },
+          "required": [
+            "HyperSphere"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A flat closed universe: the cube of side `size` centred at `centre` (default the origin)\nwith opposite faces glued, by translation or, for the z faces, as `kind` says (see\n`FlatQuotientKind`). The camera must be inside the cube, and objects should be: each is\nseen in every copy of the cube. Rays travel `max_distance` (default eight cube sides),\nup to the end of the integration step that gets there; one that has hit nothing by then\nshows black.",
+          "type": "object",
+          "properties": {
+            "FlatQuotient": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "$ref": "#/$defs/FlatQuotientKind"
+                },
+                "size": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "centre": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "number",
+                      "format": "double"
+                    },
+                    {
+                      "type": "number",
+                      "format": "double"
+                    },
+                    {
+                      "type": "number",
+                      "format": "double"
+                    }
+                  ],
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "default": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                },
+                "max_distance": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                }
+              },
+              "required": [
+                "kind",
+                "size"
+              ]
+            }
+          },
+          "required": [
+            "FlatQuotient"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A spherical closed universe: R x S^3 of radius `radius`, as `HyperSphere`, modulo the\nfinite group of unit quaternions `kind` names (see `SphericalQuotientKind`), acting by left\nmultiplication. The fundamental domain is the group's Dirichlet domain about the north\npole, the origin of the Cartesian view; the camera must be inside it, and objects should\nbe. Rays travel `max_distance`, by default as far as needed before every ray repeats:\npi R (half a great circle) if the group contains -1, as I*, Q8 and L(p, 1) for even p\ndo, else 2 pi R.",
+          "type": "object",
+          "properties": {
+            "SphericalQuotient": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "$ref": "#/$defs/SphericalQuotientKind"
+                },
+                "radius": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "max_distance": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                }
+              },
+              "required": [
+                "kind",
+                "radius"
+              ]
+            }
+          },
+          "required": [
+            "SphericalQuotient"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The static open universe R x H^3, hyperbolic space of curvature radius `radius`. The\nCartesian view (camera position, triangle vertices) is the Poincare ball: the unit ball,\nits boundary the sphere at infinity, the point at distance d from the origin in direction n\nat tanh(d / 2R) n. Rays escape once they are `escape_distance` (default 20, in units of R;\nit replaces --max-radius) from the origin and show the celestial texture in the direction\nof the point at infinity they head for.",
+          "type": "object",
+          "properties": {
+            "Hyperbolic": {
+              "type": "object",
+              "properties": {
+                "radius": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "escape_distance": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                }
+              },
+              "required": [
+                "radius"
+              ]
+            }
+          },
+          "required": [
+            "Hyperbolic"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A hyperbolic closed universe: R x H^3 of radius `radius`, as `Hyperbolic`, modulo the\ngroup `kind` names (see `HyperbolicQuotientKind`); the fundamental domain is a polyhedron\naround the origin of the Cartesian view, the camera must be inside it, and objects should\nbe. Rays travel `max_distance` (default 12 R: copies shrink and neighbouring rays separate\nlike e^d, so farther the image is sub-pixel and no longer converges); one that has hit\nnothing by then shows black.",
+          "type": "object",
+          "properties": {
+            "HyperbolicQuotient": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "$ref": "#/$defs/HyperbolicQuotientKind"
+                },
+                "radius": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "max_distance": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                }
+              },
+              "required": [
+                "kind",
+                "radius"
+              ]
+            }
+          },
+          "required": [
+            "HyperbolicQuotient"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FlatQuotientKind": {
+      "description": "How the faces of the cube are glued. The x and y faces always by translation; the z faces by\ntranslation composed with:",
+      "oneOf": [
+        {
+          "description": "nothing: the 3-torus. Every copy of the cube is a translated copy.",
+          "type": "string",
+          "const": "ThreeTorus"
+        },
+        {
+          "description": "a half-turn about the z-axis through the cube's centre: the half-turn space (dicosm),\norientable. Copies beyond the z faces are turned by 180 degrees, those two cubes away\nupright again.",
+          "type": "string",
+          "const": "HalfTurn"
+        },
+        {
+          "description": "a reflection x -> -x in the plane through the cube's centre: the first amphicosm, a Klein\nbottle times a circle, non-orientable. Copies beyond the z faces are mirror images.",
+          "type": "string",
+          "const": "MirrorFlip"
+        }
+      ]
+    },
+    "SphericalQuotientKind": {
+      "description": "Which finite group of unit quaternions space is the quotient by.",
+      "oneOf": [
+        {
+          "description": "The binary icosahedral group I* (the 120 vertices of the 600-cell): the Poincare\ndodecahedral space. The domain is a regular spherical dodecahedron of inradius pi R / 10,\nopposite faces glued with a tenth of a turn; one face faces +z, and the planes x = 0 and\ny = 0 cut the dodecahedron symmetrically.",
+          "type": "string",
+          "const": "PoincareDodecahedral"
+        },
+        {
+          "description": "The quaternion group Q8 = {+-1, +-i, +-j, +-k}: the quaternionic space. The domain is a\nspherical cube of inradius pi R / 4 facing the axes, opposite faces glued with a quarter\nturn.",
+          "type": "string",
+          "const": "Quaternionic"
+        },
+        {
+          "description": "The cyclic group of the rotations by multiples of 2 pi / p in the plane of 1 and k: the lens\nspace L(p, 1). The domain is a lens between two hemispheres facing +-z, pi R / p from the\nnorth pole, glued with a turn by 2 pi / p; for p = 2 one face, real projective space.",
+          "type": "object",
+          "properties": {
+            "Lens": {
+              "type": "object",
+              "properties": {
+                "p": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "p"
+              ]
+            }
+          },
+          "required": [
+            "Lens"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HyperbolicQuotientKind": {
+      "oneOf": [
+        {
+          "description": "The Seifert-Weber space: the regular hyperbolic dodecahedron with dihedral angles of 72\ndegrees, five around each edge, opposite faces glued with three tenths of a turn. One face\nfaces +z, and the planes x = 0 and y = 0 cut it symmetrically, as the Poincare space's.",
+          "type": "string",
+          "const": "SeifertWeber"
+        },
+        {
+          "description": "Hyperbolic space tiled by right-angled dodecahedra, the honeycomb {5,3,4}: the regular\ndodecahedron with dihedral angles of 90 degrees, eight around each vertex like cubes, each\nface a mirror. Not a manifold but a kaleidoscope: the copies across the faces are mirror\nimages, and together they tile all of hyperbolic space. The axes are as `SeifertWeber`'s.",
+          "type": "string",
+          "const": "RightAngledDodecahedra"
+        }
+      ]
+    },
+    "ObjectsConfig": {
+      "description": "The objects.",
+      "oneOf": [
+        {
+          "description": "A sphere at rest.",
+          "type": "object",
+          "properties": {
+            "Sphere": {
+              "type": "object",
+              "properties": {
+                "radius": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "position": {
+                  "description": "Centre in the Cartesian view.",
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "number",
+                      "format": "double"
+                    },
+                    {
+                      "type": "number",
+                      "format": "double"
+                    },
+                    {
+                      "type": "number",
+                      "format": "double"
+                    }
+                  ],
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "texture": {
+                  "$ref": "#/$defs/TextureConfig"
+                },
+                "temperature": {
+                  "description": "Temperature in Kelvin, for a `BlackBody` texture.",
+                  "type": "number",
+                  "format": "double"
+                }
+              },
+              "required": [
+                "radius",
+                "position",
+                "texture",
+                "temperature"
+              ]
+            }
+          },
+          "required": [
+            "Sphere"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A thin disc in the equatorial plane, its gas on circular orbits.",
+          "type": "object",
+          "properties": {
+            "Disc": {
+              "type": "object",
+              "properties": {
+                "inner_radius": {
+                  "description": "Inner radius. With a `BlackBody` texture the disc is dark inside the innermost stable\ncircular orbit.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "outer_radius": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "texture": {
+                  "$ref": "#/$defs/TextureConfig"
+                },
+                "temperature": {
+                  "description": "Highest temperature of the disc in Kelvin, for a `BlackBody` texture.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "flux_scale": {
+                  "description": "Multiplier on the emitted light, to match a star field's brightness.",
+                  "type": "number",
+                  "format": "double",
+                  "default": 1.0
+                }
+              },
+              "required": [
+                "inner_radius",
+                "outer_radius",
+                "texture",
+                "temperature"
+              ]
+            }
+          },
+          "required": [
+            "Disc"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A disc of glowing, absorbing gas with noise in its density.",
+          "type": "object",
+          "properties": {
+            "VolumetricDisc": {
+              "type": "object",
+              "properties": {
+                "inner_radius": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "outer_radius": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "texture": {
+                  "$ref": "#/$defs/TextureConfig"
+                },
+                "temperature": {
+                  "description": "Highest temperature of the disc in Kelvin, for a `BlackBody` texture.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "axis": {
+                  "description": "Axis of the disc; by default the z-axis.",
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "prefixItems": [
+                    {
+                      "type": "number",
+                      "format": "double"
+                    },
+                    {
+                      "type": "number",
+                      "format": "double"
+                    },
+                    {
+                      "type": "number",
+                      "format": "double"
+                    }
+                  ],
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "num_octaves": {
+                  "description": "Octaves of the density noise; those too fine for `step_size` are left out.",
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0
+                },
+                "perlin_seed": {
+                  "description": "Seed of the density noise.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "max_steps": {
+                  "description": "Not used any more, but still required.",
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0
+                },
+                "step_size": {
+                  "description": "Distance between samples along the ray.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "thickness": {
+                  "description": "Scale height of the gas, which thins out as a Gaussian.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "density_multiplier": {
+                  "description": "Multiplier on the density.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "brightness_reference_temperature": {
+                  "description": "Optional artistic (T / T_ref)^4 emission weighting. Omit for physical emission.",
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "absorption": {
+                  "description": "Absorption per unit of density and length.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "scattering": {
+                  "description": "Scattering out of the ray per unit of density and length.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "noise_scale": {
+                  "description": "Scale of the noise in each direction: larger is finer.",
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "number",
+                      "format": "double"
+                    },
+                    {
+                      "type": "number",
+                      "format": "double"
+                    },
+                    {
+                      "type": "number",
+                      "format": "double"
+                    }
+                  ],
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "noise_offset": {
+                  "description": "Added to the noise before it is cut off at zero: larger leaves fewer gaps.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "flux_scale": {
+                  "description": "Multiplier on the emitted light, to match a star field's brightness.",
+                  "type": "number",
+                  "format": "double",
+                  "default": 1.0
+                }
+              },
+              "required": [
+                "inner_radius",
+                "outer_radius",
+                "texture",
+                "temperature",
+                "num_octaves",
+                "max_steps",
+                "step_size",
+                "thickness",
+                "density_multiplier",
+                "absorption",
+                "scattering",
+                "noise_scale",
+                "noise_offset"
+              ]
+            }
+          },
+          "required": [
+            "VolumetricDisc"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A static, two-sided triangle, flat in its home chart.\n\nScene setup checks every triangle once and warns (never fails) when it deviates from\nthe triangle flat in the Cartesian view by more than `flatness_tolerance` relative to its\ndistance from the origin (on the 3-sphere: from the geodesic triangle, relative to the\nradius; seams between triangles in different home charts open by about\nthat much), has a vertex near a pole of its home chart, spans more than pi/2 in azimuth,\nreaches inside the horizon or touches a naked singular disc.",
+          "type": "object",
+          "properties": {
+            "Triangle": {
+              "type": "object",
+              "properties": {
+                "vertices": {
+                  "description": "Vertices in the Cartesian view.",
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "number",
+                        "format": "double"
+                      },
+                      {
+                        "type": "number",
+                        "format": "double"
+                      },
+                      {
+                        "type": "number",
+                        "format": "double"
+                      }
+                    ],
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "uvs": {
+                  "description": "Texture coordinates of the vertices; by default (0, 0), (1, 0) and (0, 1).",
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "number",
+                        "format": "double"
+                      },
+                      {
+                        "type": "number",
+                        "format": "double"
+                      }
+                    ],
+                    "minItems": 2,
+                    "maxItems": 2
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "home_chart": {
+                  "$ref": "#/$defs/HomeChartConfig",
+                  "default": "Automatic"
+                },
+                "texture": {
+                  "$ref": "#/$defs/TextureConfig"
+                },
+                "temperature": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "flatness_tolerance": {
+                  "description": "Bound on the relative flatness deviation before scene setup warns; default 1e-4.",
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                }
+              },
+              "required": [
+                "vertices",
+                "texture",
+                "temperature"
+              ]
+            }
+          },
+          "required": [
+            "Triangle"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The triangles of a Wavefront OBJ file (`v`, `vt` and `f` lines; polygons are split into\nfans), each one like a `Triangle` with that home chart and material: vertices in the\nCartesian view, texture coordinates from `vt` where every corner of a face has one.\nScene setup checks them like configured triangles and warns once per check.",
+          "type": "object",
+          "properties": {
+            "TriangleMesh": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "description": "Path of the OBJ file, relative to the working directory.",
+                  "type": "string"
+                },
+                "home_chart": {
+                  "$ref": "#/$defs/HomeChartConfig",
+                  "default": "Automatic"
+                },
+                "texture": {
+                  "$ref": "#/$defs/TextureConfig"
+                },
+                "temperature": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "flatness_tolerance": {
+                  "description": "Bound on the relative flatness deviation before scene setup warns; default 1e-4.",
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                }
+              },
+              "required": [
+                "path",
+                "texture",
+                "temperature"
+              ]
+            }
+          },
+          "required": [
+            "TriangleMesh"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TextureConfig": {
+      "description": "The colour of a surface.",
+      "oneOf": [
+        {
+          "description": "An image file.",
+          "type": "object",
+          "properties": {
+            "Bitmap": {
+              "type": "object",
+              "properties": {
+                "beaming_exponent": {
+                  "description": "Exponent of the redshift that scales the brightness; 0 leaves the texture as it is.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "path": {
+                  "description": "Path of the image, relative to the working directory.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "beaming_exponent",
+                "path"
+              ]
+            }
+          },
+          "required": [
+            "Bitmap"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "A checkerboard.",
+          "type": "object",
+          "properties": {
+            "Checker": {
+              "type": "object",
+              "properties": {
+                "beaming_exponent": {
+                  "description": "Exponent of the redshift that scales the brightness; 0 leaves the texture as it is.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "width": {
+                  "description": "Number of cells across the texture.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "height": {
+                  "description": "Number of cells down the texture.",
+                  "type": "number",
+                  "format": "double"
+                },
+                "color1": {
+                  "description": "Red, green and blue of the first colour, 0 to 255.",
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "integer",
+                      "format": "uint8",
+                      "minimum": 0,
+                      "maximum": 255
+                    },
+                    {
+                      "type": "integer",
+                      "format": "uint8",
+                      "minimum": 0,
+                      "maximum": 255
+                    },
+                    {
+                      "type": "integer",
+                      "format": "uint8",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  ],
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "color2": {
+                  "description": "Red, green and blue of the second colour, 0 to 255.",
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "integer",
+                      "format": "uint8",
+                      "minimum": 0,
+                      "maximum": 255
+                    },
+                    {
+                      "type": "integer",
+                      "format": "uint8",
+                      "minimum": 0,
+                      "maximum": 255
+                    },
+                    {
+                      "type": "integer",
+                      "format": "uint8",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  ],
+                  "minItems": 3,
+                  "maxItems": 3
+                }
+              },
+              "required": [
+                "beaming_exponent",
+                "width",
+                "height",
+                "color1",
+                "color2"
+              ]
+            }
+          },
+          "required": [
+            "Checker"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The colour of a black body at the object's temperature, shifted by the redshift.",
+          "type": "object",
+          "properties": {
+            "BlackBody": {
+              "type": "object",
+              "properties": {
+                "beaming_exponent": {
+                  "description": "Further exponent of the redshift on top of the physical brightness; 0 is physical.",
+                  "type": "number",
+                  "format": "double"
+                }
+              },
+              "required": [
+                "beaming_exponent"
+              ]
+            }
+          },
+          "required": [
+            "BlackBody"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HomeChartConfig": {
+      "description": "The chart a triangle is defined in: its vertices, given in the Cartesian view, span a\ncoordinate-flat triangle in that chart. Prefer Cartesian-like charts (Cartesian, Kerr-Schild)\nwhere the geometry has one; in polar charts keep triangles small compared with r.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Cartesian",
+            "BoyerLindquist",
+            "KerrSchild"
+          ]
+        },
+        {
+          "description": "The chart the integrator uses at the triangle's centroid: the geometry's own chart, or for\nrotated spherical atlases the rotation that keeps the triangle away from the poles. On the\n3-sphere the stereographic chart whose origin is nearer: north inside the unit sphere of\nthe Cartesian view (the equator), south outside.",
+          "type": "string",
+          "const": "Automatic"
+        },
+        {
+          "description": "Spherical coordinates whose frame is rotated by `rotation` degrees about the x-axis.",
+          "type": "object",
+          "properties": {
+            "Spherical": {
+              "type": "object",
+              "properties": {
+                "rotation": {
+                  "type": "number",
+                  "format": "double"
+                }
+              },
+              "required": [
+                "rotation"
+              ]
+            }
+          },
+          "required": [
+            "Spherical"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Stereographic coordinates of the 3-sphere centred on the north pole, the Cartesian view.",
+          "type": "string",
+          "const": "StereographicNorth"
+        },
+        {
+          "description": "Stereographic coordinates centred on the south pole, the inversion of the north ones.",
+          "type": "string",
+          "const": "StereographicSouth"
+        }
+      ]
+    },
+    "CameraVelocityConfig": {
+      "description": "The observer whose view is rendered.",
+      "oneOf": [
+        {
+          "description": "Static (Killing) observer: at rest relative to infinity. Not defined\ninside the ergosphere of a spinning hole.",
+          "type": "string",
+          "const": "StaticObserver"
+        },
+        {
+          "description": "Zero angular momentum observer (locally non-rotating frame):\nco-rotates with frame dragging, exists everywhere outside the horizon.",
+          "type": "string",
+          "const": "Zamo"
+        },
+        {
+          "description": "Explicit four-velocity components in the geometry's native chart.\nMust be future-directed and normalized (u.u = +/-1 per signature).",
+          "type": "object",
+          "properties": {
+            "Explicit": {
+              "type": "object",
+              "properties": {
+                "components": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "double"
+                  },
+                  "minItems": 4,
+                  "maxItems": 4
+                }
+              },
+              "required": [
+                "components"
+              ]
+            }
+          },
+          "required": [
+            "Explicit"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AdaptiveSamplingConfig": {
+      "description": "Extra rays for pixels that differ from their neighbours.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether pixels are supersampled at all.",
+          "type": "boolean",
+          "default": true
+        },
+        "samples_per_axis": {
+          "description": "Number of strata along each pixel axis. The number of additional rays\nfor a selected pixel is `samples_per_axis.pow(2)`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 4
+        },
+        "luminance_contrast_threshold": {
+          "description": "Relative luminance difference to a neighbour from which a pixel is supersampled.",
+          "type": "number",
+          "format": "double",
+          "default": 0.15
+        },
+        "opacity_contrast_threshold": {
+          "description": "Opacity difference to a neighbour from which a pixel is supersampled.",
+          "type": "number",
+          "format": "double",
+          "default": 0.1
+        },
+        "minimum_luminance": {
+          "description": "Linear CIE Y floor below which contrast alone does not trigger sampling.\n`None` (the default) derives it per frame as a small fraction of the\n99th-percentile luminance, so it tracks the disc brightness without a\nscene-specific constant. The derived value is section-relative, so a\ncropped section render is not byte-identical to the full frame there;\nset an explicit value for fully deterministic crops.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "object_hit_opacity_threshold": {
+          "description": "Accumulated object opacity required to classify a ray as an object hit.",
+          "type": "number",
+          "format": "double",
+          "default": 0.5
+        },
+        "exclude_background_contrast": {
+          "description": "When true (default), pairs of `Escaped` (background / see-through) rays\nare never supersampled on contrast alone. This skips the high-frequency\nstar field. Set false to also anti-alias a bright semi-transparent disc,\nat the cost of supersampling bright background stars too.",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "StarCatalogConfig": {
+      "description": "Stars as point sources, from a catalogue.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Path to the Parquet catalogue produced by `scripts/gaia/download.py`.",
+          "type": "string"
+        },
+        "flux_scale": {
+          "description": "Linear multiplier applied to each star's summed flux before it is\nwritten to the celestial sphere. Raise it to make the star field\nbrighter relative to the tone-mapping exposure.",
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "winding_spread_threshold": {
+          "description": "Winding spread (in radians) across a traced tube's four corners above\nwhich the tube is subdivided before gathering stars. A tube whose\ncorners have wound past this much relative angle straddles a caustic\n(photon ring), where the solid-angle magnification is unreliable, so it\nis split into four sub-tubes instead. Defaults to π.",
+          "type": "number",
+          "format": "double",
+          "default": 3.141592653589793
+        },
+        "max_subdivision_depth": {
+          "description": "Maximum number of subdivision levels for a tube near the photon ring\n(0 disables subdivision, 1 permits one split). Each split traces five\nshared samples and creates four children; at most `4^depth` leaves.\nAt the limit, escaped tubes use their finite area ratio and mixed\ntubes retain the corner-`a` fallback. Invalid areas or failed child\nrays are reported as render errors.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 6
+        },
+        "curved_star_membership": {
+          "description": "Gather stars against a curved, arc-following tube boundary instead of\nthe flat-quad corners, which fills gaps in the lensed star ring. Costs\nmore near the critical curve, so it is opt-in for ring-heavy scenes. The\n`--curved-star-membership` CLI flag forces it on regardless of this.",
+          "type": "boolean",
+          "default": false
+        },
+        "magnification_cap": {
+          "description": "Optional upper bound on a tube's lensing magnification `A/B`. Near a\ncaustic (the photon/Einstein ring) the footprint collapses and the ratio\nblows up into resolution-dependent fireflies; a cap bounds it. Omit for\nno cap.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "rotation": {
+          "description": "Optional rigid rotation of the celestial sphere, so which patch of the\ncatalogue sits behind the hole stops being dictated by where the camera\nhas to stand. Without it, camera position fixes both the inclination to\nthe spin axis and the sky behind, which are unrelated choices.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkyRotationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "SkyRotationConfig": {
+      "description": "The rotation that carries catalogue direction `from` onto scene direction\n`to`, taking the shortest path. Both are read as vectors and normalised, so\nany scale works; `to` is typically the direction the camera looks along.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "Direction in the catalogue.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "to": {
+          "description": "Direction in the scene.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ]
+    }
+  }
+}

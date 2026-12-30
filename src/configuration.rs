@@ -1,10 +1,16 @@
 use serde::{Deserialize, Serialize};
 
+/// A scene file.
 #[derive(Deserialize, Serialize, Default, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct RenderConfig {
+    /// The spacetime or space the scene is in.
     pub geometry_type: GeometryType,
+    /// The objects in the scene. An empty list is `objects = []`.
     pub objects: Vec<ObjectsConfig>,
+    /// The texture of the celestial sphere, the background.
     pub celestial_texture: TextureConfig,
+    /// Temperature of the background in Kelvin, for a `BlackBody` texture.
     pub celestial_temperature: f64,
     /// Which observer the camera is boosted to. Defaults to the static
     /// (Killing) observer so all geometries behave identically; use `Zamo`
@@ -29,7 +35,9 @@ pub struct RenderConfig {
     pub wrap_fade: Option<f64>,
 }
 
+/// Stars as point sources, from a catalogue.
 #[derive(Deserialize, Serialize, Debug, PartialEq, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct StarCatalogConfig {
     /// Path to the Parquet catalogue produced by `scripts/gaia/download.py`.
     pub path: String,
@@ -77,8 +85,11 @@ pub struct StarCatalogConfig {
 /// `to`, taking the shortest path. Both are read as vectors and normalised, so
 /// any scale works; `to` is typically the direction the camera looks along.
 #[derive(Deserialize, Serialize, Debug, PartialEq, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SkyRotationConfig {
+    /// Direction in the catalogue.
     pub from: [f64; 3],
+    /// Direction in the scene.
     pub to: [f64; 3],
 }
 
@@ -154,14 +165,19 @@ fn default_max_subdivision_depth() -> usize {
     6
 }
 
+/// Extra rays for pixels that differ from their neighbours.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct AdaptiveSamplingConfig {
+    /// Whether pixels are supersampled at all.
     pub enabled: bool,
     /// Number of strata along each pixel axis. The number of additional rays
     /// for a selected pixel is `samples_per_axis.pow(2)`.
     pub samples_per_axis: usize,
+    /// Relative luminance difference to a neighbour from which a pixel is supersampled.
     pub luminance_contrast_threshold: f64,
+    /// Opacity difference to a neighbour from which a pixel is supersampled.
     pub opacity_contrast_threshold: f64,
     /// Linear CIE Y floor below which contrast alone does not trigger sampling.
     /// `None` (the default) derives it per frame as a small fraction of the
@@ -229,7 +245,9 @@ impl AdaptiveSamplingConfig {
     }
 }
 
+/// The observer whose view is rendered.
 #[derive(Deserialize, Serialize, Default, Debug, PartialEq, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum CameraVelocityConfig {
     /// Static (Killing) observer: at rest relative to infinity. Not defined
     /// inside the ergosphere of a spinning hole.
@@ -243,23 +261,38 @@ pub enum CameraVelocityConfig {
     Explicit { components: [f64; 4] },
 }
 
+/// The spacetimes and spaces.
 #[derive(Deserialize, Serialize, Default, Debug, PartialEq, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum GeometryType {
     #[default]
+    /// Flat space in Cartesian coordinates.
     Euclidean,
+    /// Flat space in spherical coordinates.
     EuclideanSpherical,
+    /// A black hole without spin.
     Schwarzschild {
+        /// Schwarzschild radius 2M; the unit of length is free.
         radius: f64,
+        /// A ray counts as captured at this distance outside the horizon.
         horizon_epsilon: f64,
     },
+    /// A spinning black hole in Kerr-Schild coordinates, which go through the horizon.
     Kerr {
+        /// Schwarzschild radius 2M; the unit of length is free.
         radius: f64,
+        /// Spin a = J/M, a length like `radius`: extremal at `radius` / 2, a naked singularity beyond.
         a: f64,
+        /// A ray counts as captured at this distance outside the horizon.
         horizon_epsilon: f64,
     },
+    /// A spinning black hole in Boyer-Lindquist coordinates, faster than `Kerr` outside the horizon.
     KerrBL {
+        /// Schwarzschild radius 2M; the unit of length is free.
         radius: f64,
+        /// Spin a = J/M, a length like `radius`: extremal at `radius` / 2, a naked singularity beyond.
         a: f64,
+        /// A ray counts as captured at this distance outside the horizon.
         horizon_epsilon: f64,
     },
     /// The static closed universe R x S^3 of radius `radius`. The Cartesian view (camera
@@ -388,20 +421,33 @@ impl GeometryType {
     }
 }
 
+/// The colour of a surface.
 #[derive(Deserialize, Serialize, Debug, PartialEq, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum TextureConfig {
+    /// An image file.
     Bitmap {
+        /// Exponent of the redshift that scales the brightness; 0 leaves the texture as it is.
         beaming_exponent: f64,
+        /// Path of the image, relative to the working directory.
         path: String,
     },
+    /// A checkerboard.
     Checker {
+        /// Exponent of the redshift that scales the brightness; 0 leaves the texture as it is.
         beaming_exponent: f64,
+        /// Number of cells across the texture.
         width: f64,
+        /// Number of cells down the texture.
         height: f64,
+        /// Red, green and blue of the first colour, 0 to 255.
         color1: (u8, u8, u8),
+        /// Red, green and blue of the second colour, 0 to 255.
         color2: (u8, u8, u8),
     },
+    /// The colour of a black body at the object's temperature, shifted by the redshift.
     BlackBody {
+        /// Further exponent of the redshift on top of the physical brightness; 0 is physical.
         beaming_exponent: f64,
     },
 }
@@ -422,6 +468,7 @@ fn default_disc_flux_scale() -> f64 {
 /// coordinate-flat triangle in that chart. Prefer Cartesian-like charts (Cartesian, Kerr-Schild)
 /// where the geometry has one; in polar charts keep triangles small compared with r.
 #[derive(Deserialize, Serialize, Default, Debug, PartialEq, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum HomeChartConfig {
     /// The chart the integrator uses at the triangle's centroid: the geometry's own chart, or for
     /// rotated spherical atlases the rotation that keeps the triangle away from the poles. On the
@@ -442,41 +489,65 @@ pub enum HomeChartConfig {
     StereographicSouth,
 }
 
+/// The objects.
 #[derive(Deserialize, Serialize, Debug, Clone)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum ObjectsConfig {
+    /// A sphere at rest.
     Sphere {
         radius: f64,
+        /// Centre in the Cartesian view.
         position: (f64, f64, f64),
         texture: TextureConfig,
+        /// Temperature in Kelvin, for a `BlackBody` texture.
         temperature: f64,
     },
+    /// A thin disc in the equatorial plane, its gas on circular orbits.
     Disc {
+        /// Inner radius. With a `BlackBody` texture the disc is dark inside the innermost stable
+        /// circular orbit.
         inner_radius: f64,
         outer_radius: f64,
         texture: TextureConfig,
+        /// Highest temperature of the disc in Kelvin, for a `BlackBody` texture.
         temperature: f64,
+        /// Multiplier on the emitted light, to match a star field's brightness.
         #[serde(default = "default_disc_flux_scale")]
         flux_scale: f64,
     },
+    /// A disc of glowing, absorbing gas with noise in its density.
     VolumetricDisc {
         inner_radius: f64,
         outer_radius: f64,
         texture: TextureConfig,
+        /// Highest temperature of the disc in Kelvin, for a `BlackBody` texture.
         temperature: f64,
+        /// Axis of the disc; by default the z-axis.
         axis: Option<(f64, f64, f64)>,
+        /// Octaves of the density noise; those too fine for `step_size` are left out.
         num_octaves: usize,
+        /// Seed of the density noise.
         perlin_seed: Option<u32>,
+        /// Not used any more, but still required.
         max_steps: usize,
+        /// Distance between samples along the ray.
         step_size: f64,
+        /// Scale height of the gas, which thins out as a Gaussian.
         thickness: f64,
+        /// Multiplier on the density.
         density_multiplier: f64,
         /// Optional artistic (T / T_ref)^4 emission weighting. Omit for physical emission.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         brightness_reference_temperature: Option<f64>,
+        /// Absorption per unit of density and length.
         absorption: f64,
+        /// Scattering out of the ray per unit of density and length.
         scattering: f64,
+        /// Scale of the noise in each direction: larger is finer.
         noise_scale: (f64, f64, f64),
+        /// Added to the noise before it is cut off at zero: larger leaves fewer gaps.
         noise_offset: f64,
+        /// Multiplier on the emitted light, to match a star field's brightness.
         #[serde(default = "default_disc_flux_scale")]
         flux_scale: f64,
     },
