@@ -352,6 +352,10 @@ impl HasChart for Kerr {
 }
 
 impl Geometry for Kerr {
+    fn view_radius_bound(&self, r: f64) -> Option<f64> {
+        Some(r.hypot(self.a))
+    }
+
     fn sky_at_infinity(&self) -> bool {
         true
     }

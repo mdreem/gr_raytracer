@@ -111,6 +111,10 @@ impl HasChart for Schwarzschild {
 }
 
 impl Geometry for Schwarzschild {
+    fn view_radius_bound(&self, r: f64) -> Option<f64> {
+        Some(r)
+    }
+
     fn sky_at_infinity(&self) -> bool {
         true
     }

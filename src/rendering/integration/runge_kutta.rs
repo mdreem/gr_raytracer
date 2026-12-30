@@ -70,6 +70,9 @@ const H_MIN: f64 = 1e-12;
 /// runaway expansion when the error drops to zero on a particularly easy
 /// region of the trajectory.
 const H_GROWTH_CAP: f64 = 4.0;
+/// `epsilon / error` from which the controller's proposal exceeds `H_GROWTH_CAP`:
+/// (`H_GROWTH_CAP` / `BETA`)^5 = 1734.2, rounded up.
+const EASY_STEP_RATIO: f64 = 1735.0;
 
 fn rkf45_step<D: Dim>(
     y: &OVector<f64, D>,
@@ -164,18 +167,7 @@ where
     DefaultAllocator: Allocator<D>,
 {
     let (step, derivative_start) = rkf45_accepted(y, t, h, epsilon, f, H_MAX, H_MAX)?;
-    let derivative_end = f.apply(t + step.h_taken, &step.state);
-    Ok((
-        HermiteDenseOutput::new(
-            t,
-            step.h_taken,
-            y.clone(),
-            step.state,
-            derivative_start,
-            derivative_end,
-        ),
-        step.h_next,
-    ))
+    Ok((dense_output(y, t, &step, &derivative_start, f), step.h_next))
 }
 
 /// Component-wise RMS with atol = rtol = epsilon. The returned norm is
@@ -200,37 +192,32 @@ where
     norm / (error.len() as f64).sqrt()
 }
 
-/// Geometry-selected enlarged step with an independently checked interior.
-/// Output consumers must subdivide at output_step or finer.
-pub(crate) fn rkf45_dense_with_limit<D: Dim>(
+/// The cubic Hermite interpolant of an accepted step from `y` at `t`. Evaluates the ODE once
+/// more, at the step's end.
+pub(crate) fn dense_output<D: Dim>(
     y: &OVector<f64, D>,
     t: f64,
-    h: f64,
-    epsilon: f64,
+    step: &AcceptedStep<D>,
+    derivative_start: &OVector<f64, D>,
     f: &dyn OdeFunction<D>,
-    max_step: f64,
-    output_step: f64,
-) -> Result<(HermiteDenseOutput<D>, f64), RaytracerError>
+) -> HermiteDenseOutput<D>
 where
     DefaultAllocator: Allocator<D>,
 {
-    let (step, start_derivative) = rkf45_accepted(y, t, h, epsilon, f, max_step, output_step)?;
-    let end_derivative = f.apply(t + step.h_taken, &step.state);
-    Ok((
-        HermiteDenseOutput::new(
-            t,
-            step.h_taken,
-            y.clone(),
-            step.state,
-            start_derivative,
-            end_derivative,
-        ),
-        step.h_next,
-    ))
+    HermiteDenseOutput::new(
+        t,
+        step.h_taken,
+        y.clone(),
+        step.state.clone(),
+        derivative_start.clone(),
+        f.apply(t + step.h_taken, &step.state),
+    )
 }
 
-/// An accepted step and the derivative at its start.
-fn rkf45_accepted<D: Dim>(
+/// A step of at most `max_step` and the derivative at its start. The interior of a step longer
+/// than `output_step` is checked independently; consumers must subdivide it at `output_step` or
+/// finer, with `dense_output`.
+pub(crate) fn rkf45_accepted<D: Dim>(
     y: &OVector<f64, D>,
     t: f64,
     h: f64,
@@ -291,7 +278,9 @@ where
         // Compute the proposed next step. Guard against truncation_error == 0
         // (which would otherwise make h_new = +inf) and clamp the proposal so
         // the controller cannot grow the step without bound on easy regions.
-        let h_proposed = if truncation_error > 0.0 {
+        // The fifth root is only needed where it decides: an error this far below the tolerance
+        // grows the step by the cap anyway.
+        let h_proposed = if truncation_error * EASY_STEP_RATIO > epsilon {
             BETA * h_cur * (epsilon / truncation_error).powf(1.0 / CONVERGENCY_ORDER)
         } else {
             h_cur * H_GROWTH_CAP
@@ -346,6 +335,13 @@ mod tests {
         assert!(super::scaled_error(&enormous, &enormous, &enormous).is_finite());
     }
 
+    /// Skipping the fifth root for easy steps must not change the step size.
+    #[test]
+    fn easy_step_ratio_is_past_the_growth_cap() {
+        let growth = super::BETA * super::EASY_STEP_RATIO.powf(1.0 / super::CONVERGENCY_ORDER);
+        assert!(growth > super::H_GROWTH_CAP && growth < super::H_GROWTH_CAP * 1.001);
+    }
+
     #[test]
     fn gr21_quarter_checks_reject_hidden_dense_output_error() {
         use nalgebra::{Const, Vector1};
@@ -357,16 +353,10 @@ mod tests {
                 Vector1::new(5.0 * t.powi(4) - 10.0 * t.powi(3) + 6.0 * t * t - t)
             }
         }
-        let (dense, _) = super::rkf45_dense_with_limit(
-            &Vector1::zeros(),
-            0.0,
-            1.0,
-            1e-9,
-            &Polynomial,
-            1.0,
-            0.01,
-        )
-        .unwrap();
+        let start = Vector1::zeros();
+        let (step, derivative_start) =
+            super::rkf45_accepted(&start, 0.0, 1.0, 1e-9, &Polynomial, 1.0, 0.01).unwrap();
+        let dense = super::dense_output(&start, 0.0, &step, &derivative_start, &Polynomial);
         assert!(dense.step_size() < 1.0);
         for fraction in [0.25, 0.5, 0.75] {
             let t = fraction * dense.step_size();

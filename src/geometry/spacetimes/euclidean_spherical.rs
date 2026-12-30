@@ -99,6 +99,10 @@ impl HasChart for EuclideanSpaceSpherical {
 }
 
 impl Geometry for EuclideanSpaceSpherical {
+    fn view_radius_bound(&self, r: f64) -> Option<f64> {
+        Some(r)
+    }
+
     // TODO: take into account rotations.
     fn get_tetrad_at(&self, position: &Point<SphericalChart>) -> Tetrad<Self::Chart> {
         let r = position[1];

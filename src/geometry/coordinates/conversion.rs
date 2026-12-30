@@ -22,4 +22,12 @@ pub trait CartesianConvertible: Chart {
     fn vector_to_cartesian(
         vector: &FourVector<Self>,
     ) -> FourVector<coordinates::cartesian::CartesianChart>;
+
+    /// An upper bound on the length, in the Cartesian view, of the coordinate displacement `d`
+    /// made at chart radii from `r_min` to `r_max`, without the trigonometry of the exact
+    /// conversion. For rejecting ray segments far from all objects; infinite by default, which
+    /// rejects nothing.
+    fn view_length_bound(_chart: Self, _r_min: f64, _r_max: f64, _d: &Vector3<f64>) -> f64 {
+        f64::INFINITY
+    }
 }

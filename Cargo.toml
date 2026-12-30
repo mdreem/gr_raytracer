@@ -19,6 +19,11 @@ roots = "0.0.8"
 parquet = "60.2.0"
 arrow = "60.2.0"
 
+# Renders take minutes to hours, so a slower release build pays for itself.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [dev-dependencies]
 approx = "0.5.1"
 test-log = "0.2.21"

@@ -168,6 +168,10 @@ impl<C: GeometryChart> Hittable<C> for Disc {
         None
     }
 
+    fn bounding_radius(&self, geometry: &dyn Geometry<Chart = C>) -> Option<f64> {
+        geometry.view_radius_bound(self.center_disk_outer_radius)
+    }
+
     fn color_at_uv(
         &self,
         color_computation_data: &ColorComputationData<C>,
