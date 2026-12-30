@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
 #[derive(Deserialize, Serialize, Debug, PartialEq, Clone, Copy)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum HyperbolicQuotientKind {
     /// The Seifert-Weber space: the regular hyperbolic dodecahedron with dihedral angles of 72
     /// degrees, five around each edge, opposite faces glued with three tenths of a turn. One face

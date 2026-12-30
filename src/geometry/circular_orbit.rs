@@ -168,12 +168,15 @@ pub fn plunging_velocity(r_s: f64, a: f64, r: f64) -> Result<PlungeDecomposition
 /// orbit in +phi: a >= 0 selects the prograde branch, a < 0 the retrograde
 /// branch (hole spinning against the disc), whose ISCO lies much farther
 /// out (9M vs 1M at extremal spin).
+///
+/// The formula of Bardeen, Press & Teukolsky (1972) holds past extremal spin too (|a| > M, a
+/// naked singularity) with real cube roots of its negative terms: the prograde orbit goes on
+/// inwards from 1M to 2/3 M at a = sqrt(32/27) M, then moves out again.
 pub fn r_isco(r_s: f64, a: f64) -> f64 {
     let a_s = 2.0 * a / r_s;
 
     let z1 = 1.0
-        + (1.0 - a_s * a_s).powf(1.0 / 3.0)
-            * ((1.0 + a_s).powf(1.0 / 3.0) + (1.0 - a_s).powf(1.0 / 3.0));
+        + (1.0 - a_s * a_s).cbrt() * ((1.0 + a_s).cbrt() + (1.0 - a_s).cbrt());
     let z2 = (3.0 * a_s * a_s + z1 * z1).sqrt();
 
     let sq = ((3.0 - z1) * (3.0 + z1 + 2.0 * z2)).sqrt();
@@ -197,6 +200,22 @@ mod tests {
     use crate::geometry::spacetimes::schwarzschild::Schwarzschild;
     use approx::assert_abs_diff_eq;
     use std::f64::consts::PI;
+
+    /// The energy and the angular momentum of circular orbits are least on the ISCO, below and
+    /// above extremal spin.
+    #[test]
+    fn isco_has_the_least_energy_and_angular_momentum_for_every_spin() {
+        for a in [-2.0, -0.7, -0.55, -0.499, 0.0, 0.3, 0.499, 0.51, 0.55, 0.7, 2.0] {
+            let isco = r_isco(1.0, a);
+            let steps = [0.98, 1.0, 1.02].map(|scale| scale * isco);
+            let [e_in, e, e_out] = steps.map(|r| conserved_energy(1.0, a, r).unwrap());
+            let [l_in, l, l_out] = steps.map(|r| conserved_angular_momentum(1.0, a, r).unwrap());
+            assert!(e < e_in && e < e_out, "a = {a}: E {e_in} {e} {e_out}");
+            assert!(l < l_in && l < l_out, "a = {a}: L {l_in} {l} {l_out}");
+        }
+        let least = r_isco(2.0, (32.0_f64 / 27.0).sqrt());
+        assert_abs_diff_eq!(least, 2.0 / 3.0, epsilon = 1e-12);
+    }
 
     #[test]
     fn zamo_is_finite_and_normalized_on_both_spin_axes() {

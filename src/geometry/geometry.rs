@@ -196,6 +196,12 @@ pub trait Geometry: HasChart + InnerProduct + SupportQuantities + Signature + Sy
         None
     }
 
+    /// The largest distance from the origin, in the Cartesian view, of points at the metric radius
+    /// `r` or less. `None` where the view gives no such bound.
+    fn view_radius_bound(&self, _r: f64) -> Option<f64> {
+        None
+    }
+
     /// d(affine parameter)/d(`Step::t`) at `position`: 1 for solvers that integrate in the
     /// affine parameter, Σ for ones that integrate in Mino time (KerrBL).
     fn step_parameter_scale(&self, _position: &Point<Self::Chart>) -> f64 {

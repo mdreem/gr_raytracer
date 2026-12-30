@@ -125,6 +125,10 @@ impl<C: GeometryChart> Hittable<C> for Sphere {
         })
     }
 
+    fn bounding_radius(&self, _geometry: &dyn Geometry<Chart = C>) -> Option<f64> {
+        Some(self.position.get_spatial_vector_cartesian().norm() + self.radius)
+    }
+
     fn color_at_uv(
         &self,
         color_computation_data: &ColorComputationData<C>,

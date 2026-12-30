@@ -36,7 +36,7 @@ impl Disc {
             Some(edge) if center_disk_inner_radius < edge => {
                 log::warn!(
                     "Disc inner radius {} is inside the temperature profile's inner edge {} \
-                     (the ISCO); the disc starts at that edge instead.",
+                     (usually the ISCO); the disc starts at that edge instead.",
                     center_disk_inner_radius,
                     edge
                 );
@@ -166,6 +166,10 @@ impl<C: GeometryChart> Hittable<C> for Disc {
             }
         }
         None
+    }
+
+    fn bounding_radius(&self, geometry: &dyn Geometry<Chart = C>) -> Option<f64> {
+        geometry.view_radius_bound(self.center_disk_outer_radius)
     }
 
     fn color_at_uv(
@@ -608,7 +612,7 @@ mod tests {
                     Color::new(100, 0, 0, 255),
                     Color::new(0, 100, 0, 255),
                 )),
-                Box::new(KerrTemperatureComputer::new(5000.0, 20.0, 0.0, 2.0).unwrap()),
+                Box::new(KerrTemperatureComputer::new(5000.0, 0.0, 20.0, 0.0, 2.0).unwrap()),
                 1.0,
             )
         };

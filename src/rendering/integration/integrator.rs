@@ -13,7 +13,7 @@ use crate::rendering::integration::dense_output::HermiteDenseOutput;
 use crate::rendering::integration::integrator::StopReason::{
     CelestialSphereReached, CoordinateIsNan, HorizonReached,
 };
-use crate::rendering::integration::runge_kutta::rkf45_dense_with_limit;
+use crate::rendering::integration::runge_kutta::{dense_output, rkf45_accepted};
 use crate::rendering::integration::state::{EquationOfMotionState, get_position};
 use crate::rendering::ray::{IntegratedRay, Ray};
 use log::debug;
@@ -137,6 +137,8 @@ pub enum IntegrationError {
 /// Optional recording of the same accepted output segments for dense tests.
 trait Stepper<C: Chart> {
     fn solver_created(&mut self, _momentum: &FourVector<C>) {}
+    /// Whether `record` wants the curve of every step, which costs one more ODE evaluation.
+    const RECORDS: bool = false;
     fn record(&mut self, _output: HermiteDenseOutput<Const<8>>, _step: usize) {}
 }
 struct Plain;
@@ -161,6 +163,8 @@ struct DenseOutput<'g, G: Geometry> {
 
 #[cfg(test)]
 impl<G: Geometry> Stepper<G::Chart> for DenseOutput<'_, G> {
+    const RECORDS: bool = true;
+
     fn solver_created(&mut self, momentum: &FourVector<G::Chart>) {
         self.solver = Some(Rc::from(self.geometry.get_geodesic_solver(momentum)));
     }
@@ -191,9 +195,13 @@ impl<G: Geometry> Integrator<'_, G> {
             return (1.0, 1.0);
         }
         let r = self.geometry.get_radial_coordinate(position);
+        // Before the speed, which takes a conversion and is not needed near the hole.
+        if !r.is_finite() || r <= 100.0 * scale {
+            return (1.0, 1.0);
+        }
         let speed = momentum.to_cartesian().get_spatial_vector().norm()
             * self.geometry.step_parameter_scale(position).abs();
-        if !r.is_finite() || !speed.is_finite() || speed <= 0.0 || r <= 100.0 * scale {
+        if !speed.is_finite() || speed <= 0.0 {
             return (1.0, 1.0);
         }
         let output = (1.0 / speed).min(1.0).max(1e-12);
@@ -231,10 +239,10 @@ impl<G: Geometry> Integrator<'_, G> {
         Ok((ray, dense.segments, stop))
     }
 
-    fn integrate_with(
+    fn integrate_with<S: Stepper<G::Chart>>(
         &self,
         ray: &Ray<G::Chart>,
-        stepper: &mut impl Stepper<G::Chart>,
+        stepper: &mut S,
     ) -> Result<(IntegratedRay<G::Chart>, Option<StopReason>), RaytracerError> {
         let mut t = 0.0;
         let mut geodesic_solver = self.geometry.get_geodesic_solver(&ray.momentum);
@@ -275,7 +283,7 @@ impl<G: Geometry> Integrator<'_, G> {
         for i in 1..self.integration_configuration.max_steps {
             let last = result.last().expect("initial step exists");
             let (max_step, output_step) = self.step_limits(&last.x, &last.p);
-            let (output, next_h) = rkf45_dense_with_limit(
+            let (accepted, derivative_start) = rkf45_accepted(
                 &y,
                 t,
                 h,
@@ -284,18 +292,26 @@ impl<G: Geometry> Integrator<'_, G> {
                 max_step,
                 output_step,
             )?;
-            h = next_h;
-            let pieces = (output.step_size() / output_step).ceil().max(1.0) as usize;
+            h = accepted.h_next;
+            let pieces = (accepted.h_taken / output_step).ceil().max(1.0) as usize;
+            // Most steps are kept whole and need no curve.
+            let output = (pieces > 1 || S::RECORDS)
+                .then(|| dense_output(&y, t, &accepted, &derivative_start, &*geodesic_solver));
             for piece in 0..pieces {
                 let last_y = y;
-                let subsegment = output.interval(
-                    piece as f64 / pieces as f64,
-                    (piece + 1) as f64 / pieces as f64,
-                );
-                y = *subsegment.end_state();
-                t = subsegment.start_time() + subsegment.step_size();
                 let step_index = result.len();
-                stepper.record(subsegment, step_index - 1);
+                if let Some(output) = &output {
+                    let subsegment = output.interval(
+                        piece as f64 / pieces as f64,
+                        (piece + 1) as f64 / pieces as f64,
+                    );
+                    y = *subsegment.end_state();
+                    t = subsegment.start_time() + subsegment.step_size();
+                    stepper.record(subsegment, step_index - 1);
+                } else {
+                    y = accepted.state;
+                    t += accepted.h_taken;
+                }
                 let mut step = Step {
                     x: Point::new(y[0], y[1], y[2], y[3], previous_chart),
                     p: geodesic_solver.momentum_from_state(&y),

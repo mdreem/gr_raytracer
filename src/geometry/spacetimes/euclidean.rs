@@ -78,6 +78,10 @@ impl HasChart for EuclideanSpace {
 }
 
 impl Geometry for EuclideanSpace {
+    fn view_radius_bound(&self, r: f64) -> Option<f64> {
+        Some(r)
+    }
+
     fn weak_field_step_scale(&self) -> Option<f64> {
         Some(0.0)
     }

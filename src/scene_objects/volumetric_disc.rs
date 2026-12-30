@@ -785,6 +785,11 @@ impl<C: GeometryChart> Hittable<C> for VolumetricDisc {
         })
     }
 
+    fn bounding_radius(&self, _geometry: &dyn Geometry<Chart = C>) -> Option<f64> {
+        let half_height = self.thickness * CAPTURE_HEIGHT_FACTOR;
+        Some(self.center_disk_outer_radius.hypot(half_height))
+    }
+
     fn color_at_uv(
         &self,
         color_computation_data: &ColorComputationData<C>,

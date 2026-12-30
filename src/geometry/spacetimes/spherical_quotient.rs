@@ -122,6 +122,7 @@ impl CoverSpace for HyperSphere {
 
 /// Which finite group of unit quaternions space is the quotient by.
 #[derive(Deserialize, Serialize, Debug, PartialEq, Clone, Copy)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum SphericalQuotientKind {
     /// The binary icosahedral group I* (the 120 vertices of the 600-cell): the Poincare
     /// dodecahedral space. The domain is a regular spherical dodecahedron of inradius pi R / 10,

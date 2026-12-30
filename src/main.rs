@@ -1,5 +1,7 @@
 mod cli;
 mod configuration;
+#[cfg(test)]
+mod configuration_docs;
 mod geometry;
 mod rendering;
 mod scene_objects;

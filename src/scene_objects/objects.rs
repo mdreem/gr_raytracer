@@ -81,6 +81,9 @@ impl<C: GeometryChart> SegmentCopies<C> {
 pub struct Objects<'a, G: Geometry> {
     geometry: &'a G,
     objects: Vec<Box<dyn Hittable<G::Chart>>>,
+    /// Radius of a ball around the origin of the Cartesian view that holds all objects,
+    /// infinite if one of them has no such bound.
+    bounding_radius: f64,
 }
 
 impl<'a, G: Geometry> Objects<'a, G> {
@@ -88,11 +91,53 @@ impl<'a, G: Geometry> Objects<'a, G> {
         Self {
             geometry,
             objects: Vec::new(),
+            bounding_radius: 0.0,
         }
     }
 
     pub fn add_object(&mut self, hittable: Box<dyn Hittable<G::Chart>>) {
+        let radius = hittable
+            .bounding_radius(self.geometry)
+            .unwrap_or(f64::INFINITY);
+        self.bounding_radius = self.bounding_radius.max(radius);
         self.objects.push(hittable);
+    }
+
+    /// Whether the segment from `y_start` to `y_end` certainly stays outside the ball that holds
+    /// all objects. Most steps of a ray are out there, and this bound costs far less than one
+    /// object's intersection test.
+    ///
+    /// Objects follow the ray along the cubic Hermite curve or the chord between the ends in the
+    /// Cartesian view. Both lie in the hull of the curve's Bézier control points, so within
+    /// |chord| + (|m0| + |m1|) / 3 of the start, with m the end velocities times the step.
+    fn misses_all_objects(&self, y_start: &Step<G::Chart>, y_end: &Step<G::Chart>) -> bool {
+        if !self.bounding_radius.is_finite()
+            || y_start.x.chart != y_end.x.chart
+            || self.geometry.quotient().is_some()
+        {
+            return false;
+        }
+        let chart = y_start.x.chart;
+        // At most the distance from the origin of the view, in every chart with a length bound.
+        let radius = |step: &Step<G::Chart>| step.x.radial_distance_spatial_part_squared().sqrt();
+        let (r_start, r_end) = (radius(y_start), radius(y_end));
+        if r_start <= self.bounding_radius {
+            return false;
+        }
+        let chord = G::Chart::view_length_bound(
+            chart,
+            r_start.min(r_end),
+            r_start.max(r_end),
+            &(y_end.x.vector - y_start.x.vector).fixed_rows::<3>(1).into(),
+        );
+        let h = (y_end.t - y_start.t).abs();
+        let tangent = |step: &Step<G::Chart>, r: f64| {
+            h * self.geometry.step_parameter_scale(&step.x).abs()
+                * G::Chart::view_length_bound(chart, r, r, &step.p.get_spatial_vector())
+        };
+        let reach = chord + (tangent(y_start, r_start) + tangent(y_end, r_end)) / 3.0;
+        // The margin covers rounding. A NaN compares false: such segments are tested.
+        r_start - reach > self.bounding_radius * (1.0 + 1e-9)
     }
 
     /// The colour of the nearest hit along the segment from `y_start` to `y_end`, if any.
@@ -201,6 +246,9 @@ impl<'a, G: Geometry> Objects<'a, G> {
         remaining_steps: &[Step<G::Chart>],
         max_hits: usize,
     ) -> Result<Vec<(Radiance, usize)>, RaytracerError> {
+        if self.misses_all_objects(y_start, y_end) {
+            return Ok(Vec::new());
+        }
         let redshift_computer = RedshiftComputer::new(self.geometry);
         let segments = self.segments(y_start, y_end);
         let mut colors = Vec::new();
@@ -793,6 +841,65 @@ mod tests {
                 std::panic::catch_unwind(|| assert_matches_to_rounding(line, changed)).is_err(),
                 "{changed}"
             );
+        }
+    }
+
+    /// Segments skipped for being far from all objects really are: along traced rays, the Hermite
+    /// curve and the chord of every skipped segment stay outside the ball. And most are skipped.
+    #[test]
+    fn skipped_segments_stay_outside_the_bounding_ball() {
+        use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
+        use crate::geometry::spacetimes::{kerr::Kerr, kerr_bl::KerrBL, schwarzschild::Schwarzschild};
+        use crate::rendering::camera::Camera;
+        use crate::rendering::integration::integrator::{IntegrationConfiguration, Integrator};
+        use std::f64::consts::PI;
+
+        fn check<G: Geometry>(geometry: &G, chart: G::Chart) {
+            // The Cartesian ball of a disc with metric outer radius 6.
+            let radius = geometry.view_radius_bound(6.0).unwrap();
+            let mut objects = Objects::new(geometry);
+            objects.bounding_radius = radius;
+            let position =
+                G::Chart::point_from_cartesian(chart, &Point::new_cartesian(0.0, -12.0, 0.0, 3.0));
+            let velocity = geometry.get_stationary_velocity_at(&position);
+            let camera = Camera::new(position, velocity, PI, 9, 9, 0.0, -PI, 0.0, geometry).unwrap();
+            let configuration = IntegrationConfiguration::new(20_000, 1000.0, 0.01, 1e-9);
+            let integrator = Integrator::new(geometry, configuration);
+            let (mut skipped, mut outside) = (0, 0);
+            for (row, column) in (0..9).flat_map(|row| (0..9).map(move |column| (row, column))) {
+                let (path, _) = integrator.integrate(&camera.get_ray_for(row, column)).unwrap();
+                for ends in path.steps.windows(2) {
+                    let (start, end) = (&ends[0], &ends[1]);
+                    let norm = |step: &Step<G::Chart>| {
+                        step.x.get_spatial_vector_cartesian().norm()
+                    };
+                    outside += usize::from(norm(start) > radius && norm(end) > radius);
+                    if !objects.misses_all_objects(start, end) {
+                        continue;
+                    }
+                    skipped += 1;
+                    let segments = objects.segments(start, end);
+                    let [c0, c1, c2, c3] = segments.get(0).hermite_coefficients_cartesian();
+                    let last = c0 + c1 + c2 + c3;
+                    for s in (0..=8).map(|i| i as f64 / 8.0) {
+                        let curve = c0 + (c1 + (c2 + c3 * s) * s) * s;
+                        let chord = c0 + (last - c0) * s;
+                        assert!(curve.norm() > radius && chord.norm() > radius, "{start:?}");
+                    }
+                }
+            }
+            assert!(skipped * 10 > outside * 8, "only {skipped} of {outside} skipped");
+        }
+
+        check(&EuclideanSpace::new(), CartesianChart::Cartesian);
+        let spherical = Point::new_spherical(0.0, 1.0, 1.0, 1.0).chart;
+        check(&EuclideanSpaceSpherical::new(), spherical);
+        check(&Schwarzschild::new(1.0, 1e-4), spherical);
+        for a in [-0.499, 0.3, 0.7] {
+            let kerr = Kerr::new(1.0, a, 1e-4);
+            check(&kerr, kerr.kerr_schild_chart());
+            let kerr_bl = KerrBL::new(1.0, a, 1e-4);
+            check(&kerr_bl, kerr_bl.boyer_lindquist_chart());
         }
     }
 }

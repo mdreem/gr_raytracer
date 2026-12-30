@@ -2,8 +2,8 @@
 # M25 star field (downloaded by images/create-gallery-images.sh). The
 # script substitutes `a`, `temperature` and inner_radius per shot: a hot
 # golden pair at a = 0.499 and a cool red pair at a = 0.4995 (essentially
-# extremal; exactly a = M is degenerate because the ISCO coincides with
-# the photon orbit, where no timelike circular orbit exists).
+# extremal). Past a = 0.5 (a naked singularity) the temperature profile starts
+# at inner_radius instead of the ISCO.
 celestial_temperature = 0.0
 
 [celestial_texture.Bitmap]

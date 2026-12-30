@@ -178,6 +178,12 @@ pub trait Hittable<C: GeometryChart>: Sync {
         self.intersects(segment, geometry)
             .filter(|intersection| intersection.s > after)
     }
+    /// The radius of a ball around the origin of the Cartesian view that holds the whole object.
+    /// `None` (the default) if it has none, or its hits are not looked for along a curve in the
+    /// Cartesian view: `Objects` then tests every segment.
+    fn bounding_radius(&self, _geometry: &dyn Geometry<Chart = C>) -> Option<f64> {
+        None
+    }
     /// Integrated light and background transmittance. Surface implementations
     /// convert straight texture colors here; volumes return their marched light.
     fn color_at_uv(

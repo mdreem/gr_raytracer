@@ -258,6 +258,10 @@ impl CartesianConvertible for coordinates::cartesian::CartesianChart {
     ) -> FourVector<coordinates::cartesian::CartesianChart> {
         *vector
     }
+
+    fn view_length_bound(_chart: Self, _r_min: f64, _r_max: f64, d: &Vector3<f64>) -> f64 {
+        d.norm()
+    }
 }
 
 impl CartesianConvertible for atlases::spherical::SphericalChart {
@@ -291,6 +295,10 @@ impl CartesianConvertible for atlases::spherical::SphericalChart {
         // Coordinate -> physical frame: undo the chart's rotation, as `spherical_to_cartesian` does for points.
         let (x, y, z) = rotate_about_x(x, y, z, -vector.at.chart.rotation());
         FourVector::new(vector[0], x, y, z, at)
+    }
+
+    fn view_length_bound(_chart: Self, _r_min: f64, r_max: f64, d: &Vector3<f64>) -> f64 {
+        d[0].abs() + r_max * (d[1].abs() + d[2].abs())
     }
 }
 
@@ -348,6 +356,22 @@ impl CartesianConvertible for atlases::kerr::KerrChart {
             in_kerr_schild[3],
             kerr_schild_as_cartesian(&in_kerr_schild.at),
         )
+    }
+
+    /// The Boyer-Lindquist coordinate directions are at most 1 long in r and √(r² + a²) in θ and
+    /// φ. The view's azimuth is twisted against φ by at most |a| / Δ per unit of r, where Δ
+    /// grows with r outside the horizon.
+    fn view_length_bound(chart: Self, r_min: f64, r_max: f64, d: &Vector3<f64>) -> f64 {
+        match chart {
+            atlases::kerr::KerrChart::BoyerLindquist(BoyerLindquistData { a, r_s }) => {
+                if r_min <= 2.0 * r_s.abs().max(a.abs()) {
+                    return f64::INFINITY;
+                }
+                let twist = a.abs() / (r_min * r_min - r_s * r_min + a * a);
+                d[0].abs() + r_max.hypot(a) * (d[1].abs() + d[2].abs() + twist * d[0].abs())
+            }
+            atlases::kerr::KerrChart::KerrSchild(_) => d.norm(),
+        }
     }
 }
 
