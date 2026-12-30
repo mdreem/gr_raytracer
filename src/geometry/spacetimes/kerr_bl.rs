@@ -1834,7 +1834,7 @@ mod tests {
         let camera = Camera::new(
             position,
             velocity,
-            90f64.to_radians(),
+            180f64.to_radians(),
             n,
             n,
             0.0,
