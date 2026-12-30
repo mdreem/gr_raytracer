@@ -236,7 +236,7 @@ mod tests {
     use crate::geometry::atlases::kerr::KerrChart;
     use crate::geometry::coordinates::conversion::CartesianConvertible;
     use crate::geometry::four_vector::FourVector;
-    use crate::geometry::geometry::{InnerProduct, Signature};
+    use crate::geometry::geometry::{Geometry, InnerProduct, Signature};
     use crate::geometry::point::Point;
     use crate::geometry::spacetimes::euclidean::EuclideanSpace;
     use crate::geometry::spacetimes::euclidean_spherical::EuclideanSpaceSpherical;
@@ -646,6 +646,57 @@ mod tests {
                 chart.tetrad_handedness_fallback(),
                 "HyperSphere, {p:?}"
             );
+        }
+    }
+
+    /// A camera moving at v along +x sees the special-relativistic sky in both flat-space charts:
+    /// a source at rest, at the angle with cosine c to the motion in the camera's frame, has the
+    /// frequency ratio 1/(γ(1 - v c)) and the aberrated direction (c - v)/(1 - v c) at rest.
+    #[test]
+    fn moving_camera_matches_special_relativity_in_flat_space() {
+        fn check<G: Geometry>(geometry: &G, position: Point<G::Chart>, x: [f64; 3], v: f64)
+        where
+            G::Chart: CartesianConvertible,
+        {
+            let gamma = (1.0 - v * v).sqrt().recip();
+            let vector = |t: f64, s: f64| {
+                FourVector::new(t, s * x[0], s * x[1], s * x[2], position)
+            };
+            let velocity = vector(gamma, gamma * v);
+            let x_axis = vector(gamma * v, gamma);
+            let camera =
+                Camera::new(position, velocity, PI, 101, 101, 0.0, 0.0, 0.0, geometry).unwrap();
+            assert_abs_diff_eq!(camera.tetrad.t.vector, velocity.vector, epsilon = 1e-12);
+            let rest = vector(1.0, 0.0);
+            for (row, column) in (0..101)
+                .step_by(25)
+                .flat_map(|row| (0..101).step_by(10).map(move |column| (row, column)))
+            {
+                let p = camera.get_ray_for(row, column).momentum;
+                // p + u is the unit direction to the source in the camera's frame.
+                let cos_camera = -geometry.inner_product(&position, &(p + velocity), &x_axis);
+                let ratio = geometry.inner_product(&position, &velocity, &p)
+                    / geometry.inner_product(&position, &rest, &p);
+                let expected_ratio = (gamma * (1.0 - v * cos_camera)).recip();
+                assert_abs_diff_eq!(ratio, expected_ratio, epsilon = 1e-12);
+                let cos_rest = p.to_cartesian().get_spatial_vector().normalize()[0];
+                let expected_cos = (cos_camera - v) / (1.0 - v * cos_camera);
+                assert_abs_diff_eq!(cos_rest, expected_cos, epsilon = 1e-12);
+            }
+        }
+
+        let (r, theta, phi) = (10.0, 1.1_f64, 0.7_f64);
+        let spherical = Point::new_spherical(0.0, r, theta, phi);
+        // The unit vector along x in the coordinate basis of the spherical chart.
+        let x = [
+            theta.sin() * phi.cos(),
+            theta.cos() * phi.cos() / r,
+            -phi.sin() / (r * theta.sin()),
+        ];
+        for v in [-0.6, 0.6, 0.95] {
+            check(&EuclideanSpaceSpherical::new(), spherical, x, v);
+            let cartesian = spherical_to_cartesian(&spherical);
+            check(&EuclideanSpace::new(), cartesian, [1.0, 0.0, 0.0], v);
         }
     }
 }
